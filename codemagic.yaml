@@ -90,7 +90,8 @@ workflows:
       - name: Buscar perfis de assinatura (App Store)
         script: |
           export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8")"
-          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --certificate-key @env:CERTIFICATE_PRIVATE_KEY --create
+          keychain add-certificates
           xcode-project use-profiles
           echo "--- perfis instalados ---"
           for DIR in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
