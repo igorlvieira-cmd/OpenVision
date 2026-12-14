@@ -1,0 +1,123 @@
+# =============================================================================
+# OpenVision — build ASSINADO via Codemagic + envio ao TestFlight
+# (projeto ponte do óculos — Igor). Destino: codemagic.yaml na RAIZ do fork
+# igorlvieira-cmd/OpenVision. Equivalente ao workflow do GitHub Actions
+# (.github/workflows/build.yml), migrado por causa da fila de runners macOS.
+#
+# NENHUM valor secreto real aqui. Pré-requisitos no painel do Codemagic:
+#
+# 1) Integração App Store Connect (Team settings > Team integrations >
+#    Developer Portal > Manage keys > Add key), com o nome EXATO:
+#      OpenVision
+#    (Key ID + Issuer ID da chave da App Store Connect e upload do .p8.)
+#    É referenciada abaixo em "integrations" e usada na publicação
+#    (publishing.app_store_connect.auth: integration).
+#
+# 2) Grupo de variáveis de ambiente chamado "openvision" (app settings >
+#    Environment variables), contendo:
+#      APPLE_TEAM_ID                    (Team ID Apple Developer)
+#      BUNDLE_ID                        (ai.caedr.openvision)
+#      META_APP_ID                      (App ID do Wearables Developer Center)
+#      META_CLIENT_TOKEN                (segura; formato AR|<app id>|<hash>)
+#      APP_STORE_CONNECT_KEY_IDENTIFIER (Key ID da chave ASC)
+#      APP_STORE_CONNECT_ISSUER_ID      (Issuer ID da chave ASC)
+#      APP_STORE_CONNECT_PRIVATE_KEY    (segura; conteúdo integral do .p8)
+#    As três APP_STORE_CONNECT_* alimentam os passos de archive/export com
+#    -allowProvisioningUpdates, igual ao fluxo do GitHub Actions.
+#
+# Pin de Xcode 26.6: mesmo pin do ci.yml do repositório (o mlx-swift-lm é
+# sensível à versão do SDK). Não trocar sem testar.
+# =============================================================================
+
+workflows:
+  openvision-ios:
+    name: OpenVision (build assinado)
+    instance_type: mac_mini_m2
+    max_build_duration: 120 # build frio do MLX é lento; teto do Codemagic
+    integrations:
+      app_store_connect: OpenVision
+    environment:
+      xcode: 26.6
+      groups:
+        - openvision
+      vars:
+        APP_LINK_URL_SCHEME: https://ponte.caedr.ai/callback
+    cache:
+      cache_paths:
+        - .spm
+    scripts:
+      - name: Gerar Config.xcconfig com os valores reais
+        script: |
+          cat > Config.xcconfig <<EOF
+          DEVELOPMENT_TEAM = $APPLE_TEAM_ID
+          PRODUCT_BUNDLE_IDENTIFIER = $BUNDLE_ID
+          META_APP_ID = $META_APP_ID
+          CLIENT_TOKEN = $META_CLIENT_TOKEN
+          APP_LINK_URL_SCHEME = $APP_LINK_URL_SCHEME
+          EOF
+          # Segundo arquivo exigido pelo projeto (README Quick Start, passo 1)
+          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
+      - name: Mostrar toolchain
+        script: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Instalar XcodeGen e regenerar o projeto
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Baixar o Metal Toolchain (exigido pelos shaders do MLX)
+        script: xcodebuild -downloadComponent MetalToolchain
+      - name: Gravar a chave da App Store Connect (.p8)
+        script: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" \
+            > "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8"
+      - name: Archive (assinatura automática via chave de API)
+        script: |
+          set -o pipefail
+          xcodebuild archive \
+            -project OpenVision.xcodeproj \
+            -scheme OpenVision \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/build/OpenVision.xcarchive" \
+            -clonedSourcePackagesDirPath "$CM_BUILD_DIR/.spm" \
+            -derivedDataPath "$CM_BUILD_DIR/DerivedData" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+      - name: Exportar o IPA
+        script: |
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>stripSwiftSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$CM_BUILD_DIR/build/OpenVision.xcarchive" \
+            -exportPath "$CM_BUILD_DIR/build/export" \
+            -exportOptionsPlist ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8" \
+            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
+            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+    artifacts:
+      - build/export/*.ipa
+      - DerivedData/Logs/Build/*.xcactivitylog
+    publishing:
+      app_store_connect:
+        # Usa a chave da integração "OpenVision" para autenticar o upload
+        auth: integration
+        # Envia o build ao TestFlight (revisão beta) após o upload
+        submit_to_testflight: true
