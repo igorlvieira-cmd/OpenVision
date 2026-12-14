@@ -92,9 +92,28 @@ workflows:
           export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8")"
           app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
           xcode-project use-profiles
+          echo "--- perfis instalados ---"
+          for f in "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision; do
+            [ -f "$f" ] || continue
+            security cms -D -i "$f" > /tmp/perfil.plist 2>/dev/null || continue
+            echo "arquivo: $(basename "$f")"
+            /usr/libexec/PlistBuddy -c 'Print :Name' /tmp/perfil.plist 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/perfil.plist 2>/dev/null || true
+          done
       - name: Gerar IPA (archive + export, assinatura manual)
         script: |
-          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation"
+          PROFILE_NAME=""
+          for f in "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision; do
+            [ -f "$f" ] || continue
+            security cms -D -i "$f" > /tmp/perfil-ipa.plist 2>/dev/null || continue
+            APPID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/perfil-ipa.plist 2>/dev/null || true)
+            case "$APPID" in
+              *"$BUNDLE_ID") PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /tmp/perfil-ipa.plist) ;;
+            esac
+          done
+          echo "perfil escolhido: $PROFILE_NAME"
+          if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
+          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation" --archive-xcargs="PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME"
     artifacts:
       - build/ios/ipa/*.ipa
       - DerivedData/Logs/Build/*.xcactivitylog
