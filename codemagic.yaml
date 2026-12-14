@@ -22,6 +22,7 @@
 #      APP_STORE_CONNECT_KEY_IDENTIFIER (Key ID da chave ASC)
 #      APP_STORE_CONNECT_ISSUER_ID      (Issuer ID da chave ASC)
 #      APP_STORE_CONNECT_PRIVATE_KEY    (segura; conteúdo integral do .p8)
+#      ASC_KEY_B64                      (segura; base64 integral do arquivo .p8)
 #    As três APP_STORE_CONNECT_* alimentam os passos de archive/export com
 #    -allowProvisioningUpdates, igual ao fluxo do GitHub Actions.
 #
@@ -71,8 +72,9 @@ workflows:
         script: |
           KEY_FILE="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8"
           mkdir -p "$(dirname "$KEY_FILE")"
-          echo "diag: tamanho da variavel = ${#APP_STORE_CONNECT_PRIVATE_KEY}"
-          RAW=$(printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | sed 's/\\n/\n/g' | tr -d '\r')
+          echo "diag: ASC_KEY_B64 len=${#ASC_KEY_B64} | APP_STORE_CONNECT_PRIVATE_KEY len=${#APP_STORE_CONNECT_PRIVATE_KEY} | KEY_IDENTIFIER len=${#APP_STORE_CONNECT_KEY_IDENTIFIER} | ISSUER_ID len=${#APP_STORE_CONNECT_ISSUER_ID}"
+          SRC="${ASC_KEY_B64:-$APP_STORE_CONNECT_PRIVATE_KEY}"
+          RAW=$(printf '%s' "$SRC" | sed 's/\\n/\n/g' | tr -d '\r')
           if ! printf '%s' "$RAW" | grep -q 'PRIVATE KEY'; then
             DEC=$(printf '%s' "$RAW" | tr -d '[:space:]' | base64 --decode 2>/dev/null || true)
             if [ -n "$DEC" ]; then RAW="$DEC"; fi
