@@ -68,6 +68,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: OpenVision/OpenVision-Bridging-Header.h
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: Apple Distribution
+        CODE_SIGN_ENTITLEMENTS: OpenVision/OpenVision.entitlements
     dependencies:
       - package: meta-wearables-dat-ios
         products:
