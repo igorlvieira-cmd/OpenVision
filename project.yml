@@ -65,7 +65,6 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: false
         ENABLE_PREVIEWS: true
-        CODE_SIGN_ENTITLEMENTS: OpenVision/OpenVision.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: OpenVision/OpenVision-Bridging-Header.h
     dependencies:
       - package: meta-wearables-dat-ios
