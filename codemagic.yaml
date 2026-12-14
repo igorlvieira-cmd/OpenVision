@@ -116,13 +116,27 @@ workflows:
           done < <(find "$HOME/Library/MobileDevice" "$HOME/Library/Developer/Xcode" \( -name '*.mobileprovision' -o -name '*.provisionprofile' \) -print0 2>/dev/null)
           echo "perfil escolhido: $PROFILE_NAME"
           if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
+          security find-identity -v -p codesigning || true
           set +e
-          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation" --archive-xcargs="PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" 2>&1 | tee "$HOME/ipa-build.log"
+          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -skipPackagePluginValidation -skipMacroValidation -archivePath build/ios/xcarchive/OpenVision.xcarchive archive "PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" "CODE_SIGN_IDENTITY=Apple Distribution" CODE_SIGN_STYLE=Manual 2>&1 | tee "$HOME/archive.log"
           STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -eq 0 ]; then
+            if [ -f /Users/builder/export_options.plist ]; then
+              xcodebuild -exportArchive -archivePath build/ios/xcarchive/OpenVision.xcarchive -exportPath build/ios/ipa -exportOptionsPlist /Users/builder/export_options.plist 2>&1 | tee "$HOME/export.log"
+              STATUS=${PIPESTATUS[0]}
+            else
+              echo "ERRO: /Users/builder/export_options.plist nao encontrado"
+              STATUS=66
+            fi
+          fi
           set -e
           if [ "$STATUS" -ne 0 ]; then
             echo "===== ERROS DO ARCHIVE ====="
-            grep -n -B2 -A4 "error:" "$HOME/ipa-build.log" | head -120 || true
+            security find-identity -v -p codesigning || true
+            grep -n -iE "error|failed|errsec" "$HOME/archive.log" | tail -60 || true
+            echo "----- ultimas linhas do archive -----"
+            tail -40 "$HOME/archive.log" || true
+            if [ -f "$HOME/export.log" ]; then echo "----- export -----"; tail -20 "$HOME/export.log" || true; fi
             echo "===== FIM DOS ERROS ====="
             exit "$STATUS"
           fi
