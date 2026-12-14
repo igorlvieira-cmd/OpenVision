@@ -94,7 +94,7 @@ workflows:
           xcode-project use-profiles
       - name: Gerar IPA (archive + export, assinatura manual)
         script: |
-          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision
+          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags "-skipPackagePluginValidation -skipMacroValidation"
     artifacts:
       - build/ios/ipa/*.ipa
       - DerivedData/Logs/Build/*.xcactivitylog
