@@ -116,7 +116,16 @@ workflows:
           done < <(find "$HOME/Library/MobileDevice" "$HOME/Library/Developer/Xcode" \( -name '*.mobileprovision' -o -name '*.provisionprofile' \) -print0 2>/dev/null)
           echo "perfil escolhido: $PROFILE_NAME"
           if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
-          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation" --archive-xcargs="PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME"
+          set +e
+          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation" --archive-xcargs="PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME" 2>&1 | tee "$HOME/ipa-build.log"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo "===== ERROS DO ARCHIVE ====="
+            grep -n -B2 -A4 "error:" "$HOME/ipa-build.log" | head -120 || true
+            echo "===== FIM DOS ERROS ====="
+            exit "$STATUS"
+          fi
     artifacts:
       - build/ios/ipa/*.ipa
       - DerivedData/Logs/Build/*.xcactivitylog
