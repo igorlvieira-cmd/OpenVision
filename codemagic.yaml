@@ -89,6 +89,7 @@ workflows:
           echo "chave .p8 gravada e validada"
       - name: Buscar perfis de assinatura (App Store)
         script: |
+          keychain initialize
           export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8")"
           app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --certificate-key @env:CERTIFICATE_PRIVATE_KEY --create
           keychain add-certificates
@@ -134,6 +135,7 @@ workflows:
             echo "===== ERROS DO ARCHIVE ====="
             security find-identity -v -p codesigning || true
             grep -n -iE "error|failed|errsec" "$HOME/archive.log" | tail -60 || true
+            grep -n -B5 -A10 "CodeSign" "$HOME/archive.log" | tail -80 || true
             echo "----- ultimas linhas do archive -----"
             tail -40 "$HOME/archive.log" || true
             if [ -f "$HOME/export.log" ]; then echo "----- export -----"; tail -20 "$HOME/export.log" || true; fi
