@@ -95,7 +95,7 @@ workflows:
           echo "--- perfis instalados ---"
           for DIR in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
             [ -d "$DIR" ] || continue
-            for f in "$DIR/"*.mobileprovision; do
+            for f in "$DIR/"*.mobileprovision "$DIR/"*.provisionprofile; do
               [ -f "$f" ] || continue
               security cms -D -i "$f" > /tmp/perfil.plist 2>/dev/null || continue
               echo "arquivo: $f"
@@ -112,7 +112,7 @@ workflows:
             case "$APPID" in
               *"$BUNDLE_ID") PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /tmp/perfil-ipa.plist) ;;
             esac
-          done < <(find "$HOME/Library/MobileDevice" "$HOME/Library/Developer/Xcode" -name '*.mobileprovision' -print0 2>/dev/null)
+          done < <(find "$HOME/Library/MobileDevice" "$HOME/Library/Developer/Xcode" \( -name '*.mobileprovision' -o -name '*.provisionprofile' \) -print0 2>/dev/null)
           echo "perfil escolhido: $PROFILE_NAME"
           if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
           xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision --archive-flags="-skipPackagePluginValidation -skipMacroValidation" --archive-xcargs="PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME"
