@@ -23,8 +23,11 @@
 #      APP_STORE_CONNECT_ISSUER_ID      (Issuer ID da chave ASC)
 #      APP_STORE_CONNECT_PRIVATE_KEY    (segura; conteúdo integral do .p8)
 #      ASC_KEY_B64                      (segura; base64 integral do arquivo .p8)
-#    As três APP_STORE_CONNECT_* alimentam os passos de archive/export com
-#    -allowProvisioningUpdates, igual ao fluxo do GitHub Actions.
+#    A assinatura é MANUAL, com perfil de App Store (distribution), que
+#    NÃO exige aparelho cadastrado na equipe: a CLI app-store-connect
+#    busca/cria certificado e perfil usando a chave (variáveis
+#    APP_STORE_CONNECT_* + arquivo .p8 gravado em passo próprio) e a CLI
+#    xcode-project aplica os perfis ao projeto e gera o IPA.
 #
 # Pin de Xcode 26.6: mesmo pin do ci.yml do repositório (o mlx-swift-lm é
 # sensível à versão do SDK). Não trocar sem testar.
@@ -84,48 +87,16 @@ workflows:
           { echo '-----BEGIN PRIVATE KEY-----'; printf '%s' "$BODY" | fold -w 64; echo; echo '-----END PRIVATE KEY-----'; } > "$KEY_FILE"
           openssl pkey -in "$KEY_FILE" -noout 2>/dev/null || { echo "ERRO: PEM montado nao e uma chave valida"; exit 1; }
           echo "chave .p8 gravada e validada"
-      - name: Archive (assinatura automática via chave de API)
+      - name: Buscar perfis de assinatura (App Store)
         script: |
-          set -o pipefail
-          xcodebuild archive \
-            -project OpenVision.xcodeproj \
-            -scheme OpenVision \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$CM_BUILD_DIR/build/OpenVision.xcarchive" \
-            -clonedSourcePackagesDirPath "$CM_BUILD_DIR/.spm" \
-            -derivedDataPath "$CM_BUILD_DIR/DerivedData" \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8" \
-            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
-            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
-      - name: Exportar o IPA
+          export APP_STORE_CONNECT_PRIVATE_KEY="$(cat "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8")"
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+          xcode-project use-profiles
+      - name: Gerar IPA (archive + export, assinatura manual)
         script: |
-          cat > ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>teamID</key><string>$APPLE_TEAM_ID</string>
-            <key>signingStyle</key><string>automatic</string>
-            <key>stripSwiftSymbols</key><true/>
-            <key>manageAppVersionAndBuildNumber</key><false/>
-          </dict>
-          </plist>
-          EOF
-          xcodebuild -exportArchive \
-            -archivePath "$CM_BUILD_DIR/build/OpenVision.xcarchive" \
-            -exportPath "$CM_BUILD_DIR/build/export" \
-            -exportOptionsPlist ExportOptions.plist \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8" \
-            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
-            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+          xcode-project build-ipa --project OpenVision.xcodeproj --scheme OpenVision
     artifacts:
-      - build/export/*.ipa
+      - build/ios/ipa/*.ipa
       - DerivedData/Logs/Build/*.xcactivitylog
     publishing:
       app_store_connect:
