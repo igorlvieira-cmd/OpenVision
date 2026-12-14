@@ -71,12 +71,17 @@ workflows:
         script: |
           KEY_FILE="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8"
           mkdir -p "$(dirname "$KEY_FILE")"
-          if printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | grep -q 'BEGIN PRIVATE KEY'; then
-            printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | tr -d '\r' > "$KEY_FILE"
-          else
-            printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | tr -d '[:space:]' | base64 --decode > "$KEY_FILE"
+          echo "diag: tamanho da variavel = ${#APP_STORE_CONNECT_PRIVATE_KEY}"
+          RAW=$(printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" | sed 's/\\n/\n/g' | tr -d '\r')
+          if ! printf '%s' "$RAW" | grep -q 'PRIVATE KEY'; then
+            DEC=$(printf '%s' "$RAW" | tr -d '[:space:]' | base64 --decode 2>/dev/null || true)
+            if [ -n "$DEC" ]; then RAW="$DEC"; fi
           fi
-          grep -q 'BEGIN PRIVATE KEY' "$KEY_FILE" || { echo "ERRO: chave .p8 invalida apos normalizacao"; exit 1; }
+          BODY=$(printf '%s' "$RAW" | sed -e 's/-----BEGIN PRIVATE KEY-----//g' -e 's/-----END PRIVATE KEY-----//g' | tr -cd 'A-Za-z0-9+/=')
+          if [ -z "$BODY" ]; then echo "ERRO: nao foi possivel extrair o corpo base64 da chave"; exit 1; fi
+          { echo '-----BEGIN PRIVATE KEY-----'; printf '%s' "$BODY" | fold -w 64; echo; echo '-----END PRIVATE KEY-----'; } > "$KEY_FILE"
+          openssl pkey -in "$KEY_FILE" -noout 2>/dev/null || { echo "ERRO: PEM montado nao e uma chave valida"; exit 1; }
+          echo "chave .p8 gravada e validada"
       - name: Archive (assinatura automática via chave de API)
         script: |
           set -o pipefail
