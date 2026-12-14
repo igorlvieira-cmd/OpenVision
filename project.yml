@@ -66,6 +66,8 @@ targets:
         SUPPORTS_MACCATALYST: false
         ENABLE_PREVIEWS: true
         SWIFT_OBJC_BRIDGING_HEADER: OpenVision/OpenVision-Bridging-Header.h
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: Apple Distribution
     dependencies:
       - package: meta-wearables-dat-ios
         products:

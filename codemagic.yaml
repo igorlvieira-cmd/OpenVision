@@ -118,7 +118,7 @@ workflows:
           if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
           security find-identity -v -p codesigning || true
           set +e
-          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -skipPackagePluginValidation -skipMacroValidation -archivePath build/ios/xcarchive/OpenVision.xcarchive archive "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" "CODE_SIGN_IDENTITY=Apple Distribution" CODE_SIGN_STYLE=Manual 2>&1 | tee "$HOME/archive.log"
+          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -skipPackagePluginValidation -skipMacroValidation -archivePath build/ios/xcarchive/OpenVision.xcarchive archive "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" 2>&1 | tee "$HOME/archive.log"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -eq 0 ]; then
             if [ -f /Users/builder/export_options.plist ]; then
