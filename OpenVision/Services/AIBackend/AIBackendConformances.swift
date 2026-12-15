@@ -44,7 +44,7 @@ extension OpenAIService: AIBackend {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             request.httpBody = body
-            request.timeoutInterval = 120
+            request.timeoutInterval = 240
             return try await CloudChat.dataWithRetry(for: request)
         }
     }

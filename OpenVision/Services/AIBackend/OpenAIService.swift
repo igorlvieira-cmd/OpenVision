@@ -57,7 +57,7 @@ final class OpenAIService: ObservableObject {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
                 request.httpBody = body
-                request.timeoutInterval = 60
+                request.timeoutInterval = 240
                 return try await CloudChat.dataWithRetry(for: request)
             }
         }
