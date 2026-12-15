@@ -45,7 +45,7 @@ workflows:
       groups:
         - openvision
       vars:
-        APP_LINK_URL_SCHEME: https://ponte.caedr.ai/callback
+        APP_LINK_URL_SCHEME: openvision
     cache:
       cache_paths:
         - .spm
