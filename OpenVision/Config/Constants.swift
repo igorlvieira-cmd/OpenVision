@@ -102,7 +102,7 @@ enum Constants {
         /// Short on purpose: Silero has already absorbed ~0.75s of silence hysteresis before it
         /// fires, and speech resuming inside this window cancels the commit. This buys a little
         /// room for the recognizer's final partial to land, which trails the audio slightly.
-        static let vadCommitGrace: TimeInterval = 0.35
+        static let vadCommitGrace: TimeInterval = 0.20
 
         /// Default conversation timeout (seconds)
         static let conversationTimeout: TimeInterval = 30.0

@@ -63,6 +63,7 @@ final class SpeechActivityDetector: @unchecked Sendable {
     private var converterInputFormat: AVAudioFormat?
 
     private var vad: VadManager?
+    private var isLoading = false
     private var chunks: AsyncStream<[Float]>.Continuation?
     private var consumerTask: Task<Void, Never>?
 
@@ -76,10 +77,22 @@ final class SpeechActivityDetector: @unchecked Sendable {
 
     // MARK: - Lifecycle
 
-    /// Load the model and start consuming chunks. Safe to call repeatedly; a second call while
-    /// already running is a no-op. Never throws — see the soft-failure note above.
+    /// Load the model and start consuming chunks. Safe to call repeatedly: a call while already
+    /// running — or while a load is still in flight — is a no-op, and a call after a FAILED load
+    /// retries it. The retry matters: the model is downloaded on first use, so a network hiccup
+    /// at first launch would otherwise leave VAD off until the app is relaunched (the caller
+    /// re-invokes this at every listen). Never throws — see the soft-failure note above.
     func start() async {
-        guard consumerTask == nil else { return }
+        lock.lock()
+        let shouldLoad = consumerTask == nil && !isLoading
+        if shouldLoad { isLoading = true }
+        lock.unlock()
+        guard shouldLoad else { return }
+        defer {
+            lock.lock()
+            isLoading = false
+            lock.unlock()
+        }
 
         let manager: VadManager
         do {

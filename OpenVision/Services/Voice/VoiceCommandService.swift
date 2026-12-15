@@ -223,6 +223,16 @@ final class VoiceCommandService: ObservableObject {
             return
         }
 
+        // The VAD model load is attempted once at init and soft-fails — the model is
+        // downloaded on first use, so an interrupted download (or a first session that
+        // starts before it lands) leaves `isAvailable` false. Retry at every listen until
+        // it succeeds: start() no-ops once running and coalesces concurrent attempts.
+        // Without this, one failed load keeps every turn on the 4s transcript-timing
+        // fallback until the app is relaunched.
+        if !speechDetector.isAvailable {
+            Task { await speechDetector.start() }
+        }
+
         // Setup audio engine
         audioEngine = AVAudioEngine()
 
