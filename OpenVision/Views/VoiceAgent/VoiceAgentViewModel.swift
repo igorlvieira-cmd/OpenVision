@@ -30,7 +30,12 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Published UI state
 
-    @Published var isSessionActive = false
+    @Published var isSessionActive = false {
+        didSet {
+            // Ponte proactive alerts are only spoken while a session is open.
+            if isSessionActive { startBridgeAlertPolling() } else { stopBridgeAlertPolling() }
+        }
+    }
     @Published var agentState: AgentState = .idle
     @Published var userTranscript = ""
     @Published var aiTranscript = ""
@@ -58,6 +63,11 @@ final class VoiceAgentViewModel: ObservableObject {
     /// Prevents duplicate realtime transcripts from resetting the same conversation twice.
     private var isResettingLiveConversation = false
     private var conversationGeneration = 0
+
+    /// Ponte proactive alerts: the poll task, plus the ids already spoken this session
+    /// (dedup so a failed ack doesn't make the same alert be read out twice).
+    private var bridgeAlertsTask: Task<Void, Never>?
+    private var spokenBridgeAlertIDs: Set<String> = []
     private var backendTurnGeneration = 0
 
     /// Sentence-streaming TTS (Apple only): how many characters of the streamed reply have
@@ -2014,6 +2024,53 @@ final class VoiceAgentViewModel: ObservableObject {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline, ttsService.isSpeaking || NeuralSpeech.isAnySpeaking {
             try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    // MARK: - Ponte proactive alerts
+
+    /// While a session is open, poll the bridge backend's alert queue every 12s and speak
+    /// each new alert aloud, so an escalation's summary reaches the wearer's ear without
+    /// opening WhatsApp. The queue lives on the configured OpenAI backend's host, under
+    /// the same Base URL + token, so polling only runs for that backend in API-key mode.
+    /// Started/stopped by the `isSessionActive` didSet, which covers every session path.
+    private func startBridgeAlertPolling() {
+        let settings = settingsManager.settings
+        guard settings.aiBackend == .openAI, settings.isOpenAIAPIAvailable else { return }
+        bridgeAlertsTask?.cancel()
+        bridgeAlertsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.pollBridgeAlertsOnce()
+                try? await Task.sleep(for: .seconds(12))
+            }
+        }
+    }
+
+    private func stopBridgeAlertPolling() {
+        bridgeAlertsTask?.cancel()
+        bridgeAlertsTask = nil
+    }
+
+    private func pollBridgeAlertsOnce() async {
+        let settings = settingsManager.settings
+        let baseURL = settings.openAIBaseURL
+        let apiKey = settings.openAIAPIKey
+        let alerts = await BridgeAlertsService.fetchPending(baseURL: baseURL, apiKey: apiKey)
+        for alert in alerts where !alert.text.isEmpty {
+            guard isSessionActive, !Task.isCancelled else { return }
+            if spokenBridgeAlertIDs.contains(alert.id) {
+                // Already spoken this session; only the ack can have failed — retry it.
+                await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
+                continue
+            }
+            // Never talk over a reply: wait for a quiet moment, speak the alert with the
+            // same voice as replies (speakNotice), wait for it to finish, then ack it.
+            await waitForSpeechToFinish(timeout: 60)
+            guard isSessionActive, !Task.isCancelled else { return }
+            speakNotice(alert.text)
+            spokenBridgeAlertIDs.insert(alert.id)
+            await waitForSpeechToFinish(timeout: 120)
+            await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
         }
     }
 
