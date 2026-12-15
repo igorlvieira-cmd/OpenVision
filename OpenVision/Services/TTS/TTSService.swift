@@ -41,7 +41,7 @@ final class TTSService: NSObject, ObservableObject {
 
     private var selectedVoice: AVSpeechSynthesisVoice? { Self.userVoice }
 
-    /// The Apple voice chosen in Settings, or the default English voice. Also used by the cloud
+    /// The Apple voice chosen in Settings, or the default Brazilian Portuguese voice. Also used by the cloud
     /// voices' Apple fallback, so the choice lives in one place.
     static var userVoice: AVSpeechSynthesisVoice? {
         // Check if user has selected a specific voice
@@ -50,8 +50,8 @@ final class TTSService: NSObject, ObservableObject {
             return voice
         }
 
-        // Fall back to default English voice
-        return AVSpeechSynthesisVoice(language: "en-US")
+        // Fall back to default Brazilian Portuguese voice
+        return AVSpeechSynthesisVoice(language: "pt-BR")
     }
 
     /// Get all available voices for a language
