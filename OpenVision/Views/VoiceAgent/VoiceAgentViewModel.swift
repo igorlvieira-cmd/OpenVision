@@ -1034,7 +1034,12 @@ final class VoiceAgentViewModel: ObservableObject {
         // Face recognition on CLOUD backends: classify via the on-device model (if loaded) up front.
         // On the Local backend we DON'T do this — routing is merged into the single generation below
         // so we never run two Gemma generations per command (memory/jetsam).
-        if settingsManager.settings.aiBackend != .localGemma {
+        // Also skipped on the OpenAI API-key backend (the ponte): the bridge has no face
+        // tooling, and with the Gemma model resident this classification is a full local
+        // generation (up to 60 tokens) sitting before EVERY command on that backend.
+        let isBridgeBackend = settingsManager.settings.aiBackend == .openAI
+            && settingsManager.settings.isOpenAIAPIAvailable
+        if settingsManager.settings.aiBackend != .localGemma, !isBridgeBackend {
             if await handleFaceCommandIfNeeded(command) {
                 agentState = isSessionActive ? .listening : .idle
                 return
