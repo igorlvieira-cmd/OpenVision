@@ -118,8 +118,14 @@ workflows:
           echo "perfil escolhido: $PROFILE_NAME"
           if [ -z "$PROFILE_NAME" ]; then echo "ERRO: nenhum perfil encontrado para $BUNDLE_ID"; exit 1; fi
           security find-identity -v -p codesigning || true
+          # CFBundleVersion unico por build: o Info.plist usa $(CURRENT_PROJECT_VERSION),
+          # cujo valor fixo no project.yml e 16 (ja enviado ao TestFlight; a Apple rejeita
+          # repeticao). Carimbamos 100 + BUILD_NUMBER do Codemagic via linha de comando,
+          # que sobrescreve o CURRENT_PROJECT_VERSION so neste archive.
+          APP_BUILD_VERSION=$((100 + ${BUILD_NUMBER:-0}))
+          echo "CFBundleVersion deste build: $APP_BUILD_VERSION (100 + BUILD_NUMBER=${BUILD_NUMBER:-0})"
           set +e
-          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -skipPackagePluginValidation -skipMacroValidation -archivePath build/ios/xcarchive/OpenVision.xcarchive archive "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" 2>&1 | tee "$HOME/archive.log"
+          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -skipPackagePluginValidation -skipMacroValidation -archivePath build/ios/xcarchive/OpenVision.xcarchive archive "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" "CURRENT_PROJECT_VERSION=$APP_BUILD_VERSION" 2>&1 | tee "$HOME/archive.log"
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -eq 0 ]; then
             if [ -f /Users/builder/export_options.plist ]; then
