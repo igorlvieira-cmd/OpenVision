@@ -24,6 +24,10 @@
     <key>LSRequiresIPhoneOS</key>
     <true/>
 
+    <!-- Export compliance: no non-exempt encryption -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+
     <!-- Supported Orientations -->
     <key>UISupportedInterfaceOrientations</key>
     <array>
