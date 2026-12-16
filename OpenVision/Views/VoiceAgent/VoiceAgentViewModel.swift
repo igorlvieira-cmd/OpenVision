@@ -37,8 +37,12 @@ final class VoiceAgentViewModel: ObservableObject {
     @Published var aiTranscript = ""
     @Published var currentToolName: String?
     @Published var errorMessage: String?
-    /// Live Video Mode - uses Gemini Live or OpenAI Realtime for real-time audio + video
+    /// Live Video Mode - on-device SmolVLM2 keeps the glasses camera streaming.
+    /// Cloud "live" is `isContinuousConversation` and does not stream the camera.
     @Published var isLiveVideoMode = false
+    /// Audio-only realtime conversation (OpenAI Realtime / the ponte, or Gemini Live).
+    /// Mic and speaker use the iPhone's Bluetooth HFP link to the glasses. The camera stays off.
+    @Published var isContinuousConversation = false
     /// True when voice recognition is ready (audio engine running)
     @Published var isVoiceReady = false
     /// True while a POV demo recording (glasses video + mic audio) is in progress.
@@ -51,9 +55,6 @@ final class VoiceAgentViewModel: ObservableObject {
     // De-dup: the last command we processed and when (drops duplicate recognizer emissions).
     private var lastProcessedCommand = ""
     private var lastProcessedAt = Date.distantPast
-    /// Last physical-button photo from the glasses, for double-tap detection
-    /// (two button photos <=1.5s apart toggle live video mode).
-    private var lastHardwareButtonPhotoAt: Date?
     private var hasRequestedSpeechAuth = false
 
     /// The live-video backend currently driving audio/video (Gemini or OpenAI Realtime).
@@ -85,6 +86,8 @@ final class VoiceAgentViewModel: ObservableObject {
     private let bridgeAlertSpeaker = BridgeAlertSpeaker()
     /// Re-arms bridge alerts whenever the app returns to the foreground.
     private var bridgeAlertsForegroundObserver: NSObjectProtocol?
+    /// Alerts waiting to be spoken. The one in `current` is never replaced by a newer arrival.
+    private var alertSpeechQueue = BridgeAlertSpeechQueue()
     private var backendTurnGeneration = 0
 
     /// Sentence-streaming TTS (Apple only): how many characters of the streamed reply have
@@ -121,7 +124,8 @@ final class VoiceAgentViewModel: ObservableObject {
         case thinking
         case speaking
         case toolRunning
-        case liveVideo  // Live video mode - Gemini handles audio + video
+        case liveVideo  // On-device live video — the glasses camera stays on
+        case conversation  // Audio-only realtime conversation — camera stays off
 
         var displayText: String {
             switch self {
@@ -132,6 +136,7 @@ final class VoiceAgentViewModel: ObservableObject {
             case .speaking: return "Speaking..."
             case .toolRunning: return "Running tool..."
             case .liveVideo: return "Live Video"
+            case .conversation: return "Conversation"
             }
         }
 
@@ -144,6 +149,7 @@ final class VoiceAgentViewModel: ObservableObject {
             case .speaking: return .green
             case .toolRunning: return .orange
             case .liveVideo: return .red  // Red for live video recording indicator
+            case .conversation: return .green
             }
         }
     }
@@ -151,6 +157,7 @@ final class VoiceAgentViewModel: ObservableObject {
     // MARK: - View lifecycle
 
     func onAppear() {
+        Self.pushConsumer = self
         setupVoiceCommandService()
         setupGlassesCallbacks()
         setupMeetingNotesCallbacks()
@@ -167,6 +174,10 @@ final class VoiceAgentViewModel: ObservableObject {
         // and speaking works without a session (see `speakBridgeAlert`).
         armBridgeAlerts()
         registerBridgeAlertsForegroundObserver()
+        if Self.pendingPushDelivery {
+            Self.pendingPushDelivery = false
+            Task { await self.deliverPushFromTap() }
+        }
     }
 
     /// Arm bridge alerts again each time the app comes back to the foreground (the main
@@ -354,7 +365,7 @@ final class VoiceAgentViewModel: ObservableObject {
                     try await OpenClawService.shared.connect()
                     // Note: Streaming NOT auto-started in OpenClaw mode
                     // User says "start video stream" → startLiveVideoMode()
-                    // User says "take a photo" → captureAndSendPhoto() starts streaming on-demand
+                    // User says "take a photo" → one still via camera.photo, no video stream
 
                 case .openAI:
                     try await OpenAIService.shared.connect()
@@ -432,7 +443,7 @@ final class VoiceAgentViewModel: ObservableObject {
         // (seen when recording starts the stream before a wake-word session). Phone mic instead.
         if settingsManager.settings.preferGlassesMic, glassesManager.isRegistered,
            !glassesManager.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: !glassesManager.isStreaming)) == true {
             return true
         }
         // Glasses mic off, glasses not connected as audio, or no HFP input available → phone.
@@ -470,8 +481,10 @@ final class VoiceAgentViewModel: ObservableObject {
     func stopSession(endingAlerts: Bool = true) {
         if endingAlerts { disarmBridgeAlerts() }
         cancelPendingAnswer()
-        // If in live video mode, stop it first
-        if isLiveVideoMode {
+        // If in live video or the audio conversation, stop it first
+        if isContinuousConversation {
+            Task { await stopContinuousConversation() }
+        } else if isLiveVideoMode {
             Task {
                 await stopLiveVideoMode()
             }
@@ -523,7 +536,9 @@ final class VoiceAgentViewModel: ObservableObject {
         userTranscript = ""
         aiTranscript = ""
         currentToolName = nil
-        isLiveVideoMode = false
+        // The live-mode flags are cleared inside stopLiveVideoMode /
+        // stopContinuousConversation. Clearing them here would make those tasks no-op
+        // and leave the realtime socket and the mic capture running.
     }
 
     /// Full stop for "Ok Vision stop": silence all output, cancel any in-flight generation, and go
@@ -557,7 +572,15 @@ final class VoiceAgentViewModel: ObservableObject {
         // In live video mode, a stop means SHUT UP, not "tear down my camera session" — the
         // same rule as the command-level matcher, applied to the mid-reply stop-phrase route.
         // (Verified on device: "Ok Vision stop" during a reply used to exit the whole mode.)
-        // "Stop video" remains the exit phrase.
+        // "Stop video" remains the exit phrase. The audio conversation uses the same rule:
+        // double-press, or "stop conversation" / "stop video", is what leaves it.
+        if isContinuousConversation {
+            NSLog("[OV] conversation: stop phrase — silenced, staying in conversation")
+            audioPlayback.stop()
+            Task { await activeLiveService?.interruptOutput() }
+            agentState = .conversation
+            return
+        }
         if isLiveVideoMode {
             NSLog("[OV] live: stop phrase — silenced, staying in live mode")
             voiceCommandService.enterConversationMode()
@@ -813,6 +836,11 @@ final class VoiceAgentViewModel: ObservableObject {
         // Shared reply/state wiring — every AIBackend reports through the same two callbacks,
         // so wire them once for all. (Gemini Live is a streaming session and delivers replies
         // via its own transcription callbacks below; its protocol callbacks are inert.)
+        OpenAIService.shared.onPartialReply = { [weak self] snapshot in
+            guard let self, self.backendTurnGeneration == self.conversationGeneration else { return }
+            MetricsCollector.shared.markFirstToken()
+            self.feedStreamingSpeech(snapshot, isFinal: false)
+        }
         for backend in AIBackendRegistry.all {
             backend.onAgentMessage = { [weak self] (message: String) in
                 guard let self else { return }
@@ -1024,27 +1052,15 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
 
-        // Vision-phrased questions OUTSIDE live mode must never reach the local model text-only:
-        // FastVLM answered "please upload an image", that refusal entered conversation history,
-        // and the model then parroted it on every later vision turn — image attached or not.
-        // Photo-capture phrasings ("take a photo and...") are handled elsewhere and unaffected;
-        // this catches the bare "what do you see" style, which has no image source outside live
-        // mode, and answers with guidance instead of poisoning the session.
-        if !isLiveVideoMode, settingsManager.settings.aiBackend == .localGemma {
-            let visionPhrases = ["what do you see", "what am i looking at", "what are you looking at",
-                                 "what's in front of me", "what is in front of me",
-                                 "describe what you see", "describe the view", "describe the scene"]
-            if visionPhrases.contains(where: { lowerCommand.contains($0) }),
-               !lowerCommand.contains("photo") && !lowerCommand.contains("picture") {
-                NSLog("[OV] vision question outside live mode — guiding instead of imageless model call")
-                speakResponse("I can't see anything right now. Say 'take a photo' for a quick look, or 'start live video' and I'll watch continuously.")
-                return
+        if isStopLiveCommand || (isContinuousConversation && (
+            lowerCommand.contains("stop conversation") || lowerCommand.contains("end conversation")
+        )) {
+            print("[VoiceAgent] Stopping live video / conversation...")
+            if isContinuousConversation {
+                await stopContinuousConversation()
+            } else {
+                await stopLiveVideoMode()
             }
-        }
-
-        if isStopLiveCommand {
-            print("[VoiceAgent] Stopping live video mode...")
-            await stopLiveVideoMode()
             return
         }
 
@@ -1095,15 +1111,7 @@ final class VoiceAgentViewModel: ObservableObject {
 
         agentState = .thinking
 
-        // Check if this is a vision-related command
-        // Keywords for "take a photo" - capture and send to OpenClaw
-        let photoKeywords = ["take a photo", "take a picture", "take photo", "take picture",
-                            "capture a photo", "capture photo", "snap a photo", "snap a picture",
-                            "what do you see", "what are you looking at", "look at this",
-                            "what's in front of me", "describe what you see", "what is this",
-                            "what am i looking at", "can you see"]
-
-        let isPhotoCommand = photoKeywords.contains { lowerCommand.contains($0) }
+        let isPhotoCommand = isGlassesPhotoRequest(lowerCommand)
 
         // Drive whichever backend is selected through the AIBackend protocol — capabilities
         // (localLLM, supportsImageInput) decide the path, not concrete service types.
@@ -1113,9 +1121,9 @@ final class VoiceAgentViewModel: ObservableObject {
                 // On-device routing brain (Gemma / Apple Intelligence): one generation that
                 // routes faces, web search, native tools, or answers.
                 await handleLocalCommand(command, llm: llm, isPhotoCommand: isPhotoCommand)
-            } else if isPhotoCommand && backend.supportsImageInput {
+            } else if isPhotoCommand && (isContinuousConversation || backend.supportsImageInput) {
                 print("[VoiceAgent] Photo command on \(backend.backendType.displayName) — capturing...")
-                await captureAndSendPhoto(withPrompt: command)
+                await deliverGlassesPhoto(prompt: command)
             } else {
                 backendTurnGeneration = conversationGeneration
                 try await backend.sendMessage(command, imageData: nil)
@@ -1173,8 +1181,12 @@ final class VoiceAgentViewModel: ObservableObject {
                 try await activeLiveService.reconnect()
             } catch {
                 errorMessage = "Couldn't reconnect the live session: \(error.localizedDescription)"
-                await stopLiveVideoMode()
-                aiTranscript = "Starting fresh. Live video has stopped because the connection could not be restored."
+                if isContinuousConversation {
+                    await stopContinuousConversation()
+                } else {
+                    await stopLiveVideoMode()
+                }
+                aiTranscript = "Starting fresh. The conversation stopped because the connection could not be restored."
                 return
             }
         } else if settingsManager.settings.aiBackend == .geminiLive {
@@ -1200,33 +1212,38 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Live Video Mode
 
-    /// Physical capture button on the glasses, via GlassesManager's
-    /// hardware-photo callback. Two presses within 1.5s toggle live video
-    /// mode; the mode's own spoken confirmations ("Live video mode
-    /// active" / "Live video mode ended") are the feedback, so nothing
-    /// extra is spoken here. A single press is not a toggle: the photo
-    /// stays a plain photo, exactly as before. The DAT camera stream
-    /// must be running for a press to reach the app at all - always
-    /// true inside live mode (so the button reliably exits it), and
-    /// true while recording or otherwise streaming.
-    private func handleHardwareButtonPhoto(_ data: Data) {
-        let now = Date()
-        if let last = lastHardwareButtonPhotoAt, now.timeIntervalSince(last) <= 1.5 {
-            lastHardwareButtonPhotoAt = nil
-            print("[VoiceAgent] Glasses button double-tap - toggling live video mode")
-            Task { @MainActor in
-                if isLiveVideoMode {
-                    await stopLiveVideoMode()
-                } else {
-                    await startLiveVideoMode()
-                }
+    /// Glasses capture button. Short press wakes. Double press enters or leaves the
+    /// audio conversation. Hold takes one photo. The DAT stream does not have to be running.
+    private func handleGlassesGesture(_ gesture: GlassesButtonGesture) {
+        switch GlassesButtonRouter.action(for: gesture) {
+        case .wake:
+            // A short press is the only gesture that cuts speech already in progress.
+            // A newly arrived bridge alert never does this.
+            bridgeAlertSpeaker.stop()
+            alertSpeechQueue.interrupt()
+            if isContinuousConversation {
+                // Already listening through the realtime session. A short press cuts off
+                // the reply so the wearer can talk, the same way the wake word does.
+                print("[VoiceAgent] Glasses short press — interrupt conversation")
+                audioPlayback.stop()
+                soundService.playWakeWordSound()
+                Task { await activeLiveService?.interruptOutput() }
+                agentState = .conversation
+            } else {
+                print("[VoiceAgent] Glasses short press — wake")
+                voiceCommandService.simulateWakeWord()
             }
-        } else {
-            lastHardwareButtonPhotoAt = now
+        case .toggleContinuousConversation:
+            print("[VoiceAgent] Glasses double press — toggle conversation")
+            Task { await toggleContinuousConversation() }
+        case .capturePhoto:
+            print("[VoiceAgent] Glasses hold — photo")
+            Task { await deliverGlassesPhoto(prompt: "What do you see in this photo?") }
         }
     }
 
-    /// Start live video mode - Gemini handles both audio and video
+    /// Start live video. On-device SmolVLM2 still streams the camera. Every cloud backend
+    /// starts the audio-only realtime conversation instead — the camera stays off.
     private func startLiveVideoMode() async {
         guard !isLiveVideoMode else {
             print("[VoiceAgent] Already in live video mode")
@@ -1246,92 +1263,114 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
 
-        // Pick the live backend: OpenAI Realtime when OpenAI is the selected + configured backend,
-        // otherwise Gemini Live (the default video provider for every other backend).
+        await startContinuousConversation()
+    }
+
+    /// Audio-only realtime conversation over the configured realtime websocket
+    /// (`wss://<openAI base>/v1/realtime` for the ponte). The kit has no audio-only
+    /// session, so the mic and speaker are the iPhone's Bluetooth HFP route.
+    private func startContinuousConversation() async {
+        guard !isContinuousConversation else {
+            print("[VoiceAgent] Already in continuous conversation")
+            return
+        }
         guard let (service, label) = resolveLiveService() else {
             ttsService.speak("Please configure your Gemini or OpenAI API key in settings")
             return
         }
         activeLiveService = service
+        print("[VoiceAgent] Starting audio conversation via \(label)...")
 
-        print("[VoiceAgent] Starting live video mode via \(label)...")
-
-        // Stop VoiceCommandService - the live backend will handle audio directly
         voiceCommandService.stopListening()
-
-        // Stop TTS if speaking
         ttsService.stop()
         NeuralSpeech.stopAll()
 
-        // Match the audio pipeline to the backend's sample rates (Gemini 16k in / 24k out,
-        // OpenAI 24k in / 24k out) before starting capture/playback.
+        let onGlasses = applyPreferredAudioRoute()
         audioCapture.targetSampleRate = Double(service.inputSampleRate)
         audioPlayback.inputSampleRate = Double(service.outputSampleRate)
 
-        // Start glasses streaming
-        if !glassesManager.isStreaming {
-            await glassesManager.startStreaming()
-        }
-
-        // Connect to the live backend
         do {
             try await service.connect()
         } catch {
             errorMessage = "Failed to connect to \(label): \(error.localizedDescription)"
             activeLiveService = nil
-            // Cleanup: stop streaming and restart voice commands
-            if glassesManager.isStreaming {
-                await glassesManager.stopStreaming()
-            }
             do {
                 try voiceCommandService.startListening()
-                voiceCommandService.enterConversationMode()
             } catch {
                 print("[VoiceAgent] Failed to restart voice commands: \(error)")
             }
             return
         }
 
-        // Setup live backend callbacks
         setupLiveVideoCallbacks(service)
-
-        // Setup audio capture → live backend
         audioCapture.onAudioCaptured = { [weak service] data in
             service?.sendAudio(data: data)
         }
-
-        // Setup audio playback
         do {
             try audioPlayback.setup()
         } catch {
             print("[VoiceAgent] Failed to setup audio playback: \(error)")
         }
-
-        // Start audio capture
         do {
             try audioCapture.startCapture()
         } catch {
             errorMessage = "Failed to start audio capture: \(error.localizedDescription)"
             await service.disconnect()
             activeLiveService = nil
-            voiceCommandService.enterConversationMode()
+            try? voiceCommandService.startListening()
             return
         }
 
-        // Setup video frame routing to the live backend
-        glassesManager.onVideoFrame = { [weak service] image in
-            if let jpegData = image.jpegData(compressionQuality: 0.6) {
-                service?.sendVideoFrame(imageData: jpegData)
-            }
+        // Do not point video frames at the realtime socket. The camera stays off.
+        isContinuousConversation = true
+        agentState = .conversation
+        let whereMic = onGlasses ? "through the glasses" : "through the iPhone microphone"
+        print("[VoiceAgent] ✓ Audio conversation active via \(label) (\(whereMic))")
+        ttsService.speak("Conversation on, \(whereMic). The camera stays off until you ask for a photo.")
+    }
+
+    private func stopContinuousConversation() async {
+        guard isContinuousConversation else { return }
+        // Clear first so the socket's onDisconnected doesn't re-enter.
+        isContinuousConversation = false
+        print("[VoiceAgent] Stopping audio conversation...")
+
+        audioCapture.stopCapture()
+        audioCapture.onAudioCaptured = nil
+        audioPlayback.teardown()
+        await activeLiveService?.disconnect()
+        activeLiveService = nil
+
+        if glassesManager.isStreaming {
+            await glassesManager.stopStreaming()
+        }
+        glassesManager.onVideoFrame = { [weak self] image in
+            self?.geminiVision.sendVideoFrame(image)
         }
 
-        isLiveVideoMode = true
-        agentState = .liveVideo
+        agentState = isSessionActive ? .listening : .idle
+        if voiceCommandService.isListening { voiceCommandService.stopListening() }
+        applyPreferredAudioRoute()
+        do {
+            try voiceCommandService.startListening()
+            if isSessionActive {
+                voiceCommandService.enterConversationMode()
+            }
+        } catch {
+            print("[VoiceAgent] Failed to restart voice commands: \(error)")
+        }
+        print("[VoiceAgent] Audio conversation stopped")
+        ttsService.speak("Conversation off")
+    }
 
-        print("[VoiceAgent] ✓ Live video mode active - \(label) handling audio + video")
-
-        // Announce to user
-        ttsService.speak("Live video mode active")
+    private func toggleContinuousConversation() async {
+        if isContinuousConversation {
+            await stopContinuousConversation()
+        } else if isLiveVideoMode {
+            await stopLiveVideoMode()
+        } else {
+            await startContinuousConversation()
+        }
     }
 
     /// Resolve which live-video backend to use, or nil if none is configured.
@@ -1819,10 +1858,22 @@ final class VoiceAgentViewModel: ObservableObject {
                 let lowerText = text.lowercased()
                 let stopKeywords = ["stop video", "stop streaming", "stop live", "end video",
                                    "exit video", "disable video", "stop the video", "end live",
+                                   "stop conversation", "end conversation",
                                    "स्टॉप", "वीडियो बंद", "बंद करो", "रुको"]
-                if self.isLiveVideoMode && stopKeywords.contains(where: { lowerText.contains($0) }) {
+                if (self.isLiveVideoMode || self.isContinuousConversation)
+                    && stopKeywords.contains(where: { lowerText.contains($0) }) {
                     print("[VoiceAgent] Stop command detected in transcription: \(text)")
-                    await self.stopLiveVideoMode()
+                    if self.isContinuousConversation {
+                        await self.stopContinuousConversation()
+                    } else {
+                        await self.stopLiveVideoMode()
+                    }
+                    return
+                }
+                if isFinal, self.isContinuousConversation, self.isGlassesPhotoRequest(text) {
+                    await self.activeLiveService?.interruptOutput()
+                    self.audioPlayback.stop()
+                    await self.deliverGlassesPhoto(prompt: text)
                     return
                 }
 
@@ -1860,7 +1911,10 @@ final class VoiceAgentViewModel: ObservableObject {
         service.onDisconnected = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
-                if self.isLiveVideoMode && !self.isResettingLiveConversation {
+                if self.isContinuousConversation && !self.isResettingLiveConversation {
+                    print("[VoiceAgent] Live backend disconnected unexpectedly")
+                    await self.stopContinuousConversation()
+                } else if self.isLiveVideoMode && !self.isResettingLiveConversation {
                     print("[VoiceAgent] Live backend disconnected unexpectedly")
                     await self.stopLiveVideoMode()
                 }
@@ -1999,8 +2053,8 @@ final class VoiceAgentViewModel: ObservableObject {
         meetingGeneration += 1   // any earlier meeting's stop flow still speaking now stands down
         isStartingMeeting = true
         defer { isStartingMeeting = false }
-        guard !isLiveVideoMode else {
-            speakNotice("Stop live video first, then I can take notes.")
+        guard !isLiveVideoMode, !isContinuousConversation else {
+            speakNotice("Stop the conversation first, then I can take notes.")
             return
         }
         // The meeting gets the mic: end the assistant session and keep the wake-word listener off
@@ -2079,7 +2133,7 @@ final class VoiceAgentViewModel: ObservableObject {
     private func applyMeetingAudioRoute() {
         if settingsManager.settings.meetingMicSource == .glasses, glassesManager.isRegistered,
            !glassesManager.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: true)) == true {
             NSLog("[Meeting] using the glasses mic")
             return
         }
@@ -2134,7 +2188,10 @@ final class VoiceAgentViewModel: ObservableObject {
         bridgeAlertsArmed = false
         stopBridgeAlertPolling()
         // An explicit end silences an alert mid-speech too ("stop" means stop).
+        // Drop the in-flight item so a re-arm doesn't treat it as still playing.
+        // It stays unacked and comes back from the server.
         bridgeAlertSpeaker.stop()
+        alertSpeechQueue.interrupt()
     }
 
     /// Fire a delivery ack on a task of its own. The poll task can be cancelled at any
@@ -2161,46 +2218,122 @@ final class VoiceAgentViewModel: ObservableObject {
         bridgeAlertsTask = nil
     }
 
+    /// The live voice screen, so a push can reach the same speech queue.
+    @MainActor static weak var pushConsumer: VoiceAgentViewModel?
+    /// A push arrived before the voice screen existed (cold start). Spoken on the next onAppear.
+    @MainActor static var pendingPushDelivery = false
+
+    /// Foreground push: no banner. Pull /alerts and let the queue speak once.
+    func deliverPushInForeground() async {
+        guard settingsManager.settings.isOpenAIAPIAvailable else { return }
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return
+        }
+        await pollBridgeAlertsOnce()
+    }
+
+    /// Background content-available. Fetch inside the system window. Speak only when
+    /// the wake-word audio session is already up; otherwise the banner is the delivery.
+    func deliverPushInBackground() async -> Bool {
+        let settings = settingsManager.settings
+        guard settings.isOpenAIAPIAvailable else { return false }
+        if !AudioSessionManager.shared.canSpeakInBackground {
+            _ = await BridgeAlertsService.fetchPending(baseURL: settings.openAIBaseURL, apiKey: settings.openAIAPIKey)
+            return true
+        }
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return true
+        }
+        await pollBridgeAlertsOnce()
+        return true
+    }
+
+    /// The wearer tapped the banner. The app is opening: bring the mic back and speak
+    /// whatever /alerts still has, which includes the full text for kind "answer".
+    func deliverPushFromTap() async {
+        voiceCommandService.reactivateWakeWord(reason: "toque na notificação", rebuildEngine: false)
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return
+        }
+        await pollBridgeAlertsOnce()
+    }
+
+    private var alertPollInFlight = false
+
     private func pollBridgeAlertsOnce() async {
+        if alertPollInFlight { return }
+        alertPollInFlight = true
+        defer { alertPollInFlight = false }
         let settings = settingsManager.settings
         let baseURL = settings.openAIBaseURL
         let apiKey = settings.openAIAPIKey
         let alerts = await BridgeAlertsService.fetchPending(baseURL: baseURL, apiKey: apiKey)
-        for alert in alerts where !alert.text.isEmpty {
+        var incoming: [BridgeAlertSpeechItem] = []
+        for alert in alerts {
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
             if spokenBridgeAlertIDs.contains(alert.id) {
                 // Already spoken this session; only the ack can have failed — retry it.
                 acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
                 continue
             }
-            // Never talk over a reply or an in-flight turn: wait for a quiet moment, but
-            // BOUNDED — if none comes within ~10s, defer this alert to the next poll cycle
-            // (left unspoken and unacked, so it is retried) instead of blocking the queue.
+            let spoken = alert.spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !spoken.isEmpty else { continue }
+            incoming.append(BridgeAlertSpeechItem(id: alert.id, spokenText: spoken))
+        }
+        // Enqueue the whole batch. This does not start a second alert over one that
+        // is already speaking, and it does not stop the current one.
+        _ = alertSpeechQueue.enqueue(incoming)
+        await drainAlertSpeechQueue(baseURL: baseURL, apiKey: apiKey)
+    }
+
+    /// Deliver queued alerts one at a time. On the glasses the next starts only after
+    /// playback finishes. Off the glasses a silent banner is the delivery. An alert is
+    /// acked only then. A short press (`stop`) ends the current speech without an ack
+    /// and without starting whatever is still queued.
+    private func drainAlertSpeechQueue(baseURL: String, apiKey: String) async {
+        while bridgeAlertsArmed, !Task.isCancelled {
+            guard let item = alertSpeechQueue.current else { return }
             let quiet = await waitForQuietMoment(timeout: 10)
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
-            guard quiet else { continue }
-            speakBridgeAlert(alert.text)
-            spokenBridgeAlertIDs.insert(alert.id)
-            // Bounded wait for the alert to play out on its dedicated output
-            // (~12 chars/sec of speech, capped at 30s). The ack then fires detached
-            // (see `acknowledgeBridgeAlert`), so it lands even if this poll task is
-            // cancelled meanwhile: a stuck or cut engine must not wedge the queue, lose
-            // the ack, or make the same alert repeat on every cycle.
-            let speechBudget = min(30, max(6, Double(alert.text.count) / 12))
-            await waitForBridgeAlertSpeech(timeout: speechBudget)
-            acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
+            guard quiet else { return }
+            guard alertSpeechQueue.current?.id == item.id else { return }
+            let delivery = BridgeAlertRoute.delivery(outputPorts: AudioSessionManager.shared.outputPorts)
+            let finished: Bool
+            switch delivery {
+            case .speakOnGlasses:
+                finished = await speakBridgeAlert(item.spokenText)
+            case .silentBanner:
+                await BridgeAlertSilentBanner.post(id: item.id, text: item.spokenText)
+                finished = true
+            }
+            guard bridgeAlertsArmed, !Task.isCancelled else { return }
+            if !finished {
+                alertSpeechQueue.interrupt()
+                return
+            }
+            spokenBridgeAlertIDs.insert(item.id)
+            acknowledgeBridgeAlert(id: item.id, baseURL: baseURL, apiKey: apiKey)
+            _ = alertSpeechQueue.finishedCurrent()
         }
     }
 
-    /// Wait until no speech is playing and no command turn is in flight, up to `timeout`.
-    /// Returns false on timeout so the caller can defer instead of talking over a reply.
+    /// Wait until no speech is playing — including a bridge alert — and no command
+    /// turn is in flight, up to `timeout`. Returns false on timeout so the caller can
+    /// defer instead of talking over a reply or an alert already in progress.
     private func waitForQuietMoment(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !ttsService.isSpeaking, !NeuralSpeech.isAnySpeaking, !commandTurnActive { return true }
+            if !isSpeechBusy { return true }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        return !ttsService.isSpeaking && !NeuralSpeech.isAnySpeaking && !commandTurnActive
+        return !isSpeechBusy
+    }
+
+    private var isSpeechBusy: Bool {
+        ttsService.isSpeaking || NeuralSpeech.isAnySpeaking || commandTurnActive || bridgeAlertSpeaker.isSpeaking
     }
 
     /// Speak a bridge alert on the DEDICATED alert output (`BridgeAlertSpeaker`), which
@@ -2208,36 +2341,13 @@ final class VoiceAgentViewModel: ObservableObject {
     /// every session/turn teardown stops those (`stopSession()` → `ttsService.stop()` /
     /// `NeuralSpeech.stopAll()`), and the conversation-timeout teardown fires ~4s into
     /// any turn — sharing the reply instances is what cut alerts off after the first
-    /// sentence even after the polling itself was decoupled from the turn. The alert
-    /// output is stopped only by an explicit disarm (see `disarmBridgeAlerts`).
-    private func speakBridgeAlert(_ text: String) {
+    /// sentence even after the polling itself was decoupled from the turn. Returns
+    /// true only when this text finished playing. A newer alert does not stop it;
+    /// the glasses short press and an explicit disarm do.
+    private func speakBridgeAlert(_ text: String) async -> Bool {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        // With no live voice session, nothing has configured the audio session yet, so
-        // the alert could play on the wrong route or nowhere — UNLESS the wake-word
-        // recognizer is listening: then the session is already configured and active,
-        // and reconfiguring it (setCategory + setActive under the recognizer's running
-        // AVAudioEngine) silently stops that engine. VoiceCommandService installs no
-        // configuration-change observer and a starved recognizer delivers neither a
-        // final result nor an error, so its restart path never fires — after the first
-        // proactive alert the wake word heard nothing until some other flow restarted
-        // listening. (The safe pattern for touching the route is
-        // `configureAudioForGlasses()`: stop listening, re-route, restart.) So: set the
-        // route up ourselves only when nothing is listening; alert speech plays on the
-        // recognizer's live session as-is, exactly like reply speech does in a session.
-        if !isSessionActive, !voiceCommandService.isListening { applyPreferredAudioRoute() }
-        bridgeAlertSpeaker.speak(clean)
-    }
-
-    /// Wait for the dedicated alert output to go quiet, up to `timeout`. (The shared
-    /// `waitForSpeechToFinish` watches the reply engines; alert speech lives elsewhere.)
-    private func waitForBridgeAlertSpeech(timeout: TimeInterval) async {
-        // Give the synthesizer a moment to start, then wait for it to go quiet.
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline, bridgeAlertSpeaker.isSpeaking {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
+        guard !clean.isEmpty else { return true }
+        return await bridgeAlertSpeaker.speakToEnd(clean)
     }
 
     // MARK: - Face recognition
@@ -2387,27 +2497,50 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Photo capture
 
-    /// Get a fresh UIImage frame from the glasses camera, then turn the camera off
-    /// ("click and go") — unless we're in live video mode.
+    /// One still from `camera.photo`. Does not leave a video stream running, and does not
+    /// rebuild the audio engine — a rebuild renegotiates HFP and deafens the glasses mic.
     private func currentGlassesImage() async -> UIImage? {
-        guard glassesManager.isRegistered else { return nil }
-        if !glassesManager.isStreaming { await glassesManager.startStreaming() }
-        var frame: UIImage?
-        for _ in 0..<40 {   // up to ~4s for a fresh frame
-            if let f = glassesManager.lastFrame { frame = f; break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+        guard let data = await glassesManager.captureStandalonePhoto() else { return nil }
+        return UIImage(data: data)
+    }
+
+    private func isGlassesPhotoRequest(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let photoKeywords = ["take a photo", "take a picture", "take photo", "take picture",
+                            "capture a photo", "capture photo", "snap a photo", "snap a picture",
+                            "what do you see", "what are you looking at", "look at this",
+                            "what's in front of me", "describe what you see", "what is this",
+                            "what am i looking at", "can you see",
+                            "tira uma foto", "tire uma foto", "tira foto", "tira a foto",
+                            "o que você vê", "o que voce ve", "o que você esta vendo",
+                            "o que você está vendo", "o que estou vendo", "olha isso",
+                            "descreve o que você vê"]
+        return photoKeywords.contains { lower.contains($0) }
+    }
+
+    /// Take one still and send it to whichever conversation is active.
+    /// On-device live video is left streaming afterwards; every other path turns the camera off.
+    private func deliverGlassesPhoto(prompt: String) async {
+        let resumeLocalStream = isLiveVideoMode && glassesManager.isStreaming
+        guard let imageData = await glassesManager.captureStandalonePhoto() else {
+            speakResponse("I couldn't get a photo from the glasses. Please try again.")
+            if resumeLocalStream { await glassesManager.startStreaming() }
+            return
         }
-        if frame == nil { frame = glassesManager.lastFrame }
-        if glassesManager.isStreaming && !isLiveVideoMode {
-            await glassesManager.stopStreaming()
+        if resumeLocalStream { await glassesManager.startStreaming() }
+
+        if let service = activeLiveService, isContinuousConversation || isLiveVideoMode {
+            service.sendConversationImage(imageData, prompt: visionPromptFromCommand(prompt))
+            return
         }
-        // Do NOT touch the audio stack here. Tearing down / rebuilding the recognizer around the
-        // camera is what broke the HFP mic: every rebuild forces a fresh Bluetooth SCO negotiation,
-        // which the glasses can't service right after streaming (mic stays deaf for tens of seconds,
-        // with an audible reconnect chirp per attempt). OpenGlasses keeps its wake-word engine + mic
-        // tap alive straight through photo capture — audio just gaps during the stream and resumes
-        // into the same running engine. We now do the same; see restartRecognition()'s engine check.
-        return frame
+        do {
+            let visionPrompt = visionPromptFromCommand(prompt)
+            try await sendPromptToActiveBackend(visionPrompt, imageData: imageData)
+        } catch {
+            print("[VoiceAgent] Failed to send photo: \(error)")
+            errorMessage = "Failed to send: \(error.localizedDescription)"
+            agentState = isSessionActive ? .listening : .idle
+        }
     }
 
     /// Send a prompt (optionally with a photo) to whichever backend is currently selected.
@@ -2419,65 +2552,7 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     private func captureAndSendPhoto(withPrompt prompt: String) async {
-        // Try to get an image from various sources
-        var imageData: Data?
-        var startedStreamingForPhoto = false
-
-        // Start streaming if glasses are registered but not streaming. `startStreaming()` only
-        // returns after `session.start()` completes (isStreaming is already true here), so the
-        // old "poll up to 3s for isStreaming" loop + fixed 500ms sleep were dead weight that just
-        // kept the LED on longer. freshLiveFrame() below already waits for the first real frame,
-        // so drop the artificial delay entirely.
-        if glassesManager.isRegistered && !glassesManager.isStreaming {
-            print("[VoiceAgent] Starting glasses camera stream for photo...")
-            await glassesManager.startStreaming()
-            startedStreamingForPhoto = true
-        }
-
-        // Capture straight from the live video stream. The glasses' one-shot photo API
-        // (session.capturePhoto) doesn't reliably deliver on this model/SDK — it times out
-        // after 5s — whereas a live frame is available immediately. freshLiveFrame() ensures
-        // the stream is running, waits for a fresh frame, and restarts a stalled stream.
-        imageData = await freshLiveFrame()
-
-        NSLog("[OV] captureAndSendPhoto result: %@ (streaming=%@, registered=%@)",
-              imageData == nil ? "NO IMAGE" : "\(imageData!.count) bytes",
-              glassesManager.isStreaming ? "yes" : "no",
-              glassesManager.isRegistered ? "yes" : "no")
-
-        // "Click and go": now that we have the photo, turn the glasses camera off immediately —
-        // before the (multi-second) model inference — so the LED doesn't stay on. Repeat photo
-        // commands restart the camera reliably via freshLiveFrame(). Skip in live video mode.
-        if imageData != nil && glassesManager.isStreaming && !isLiveVideoMode {
-            NSLog("[OV] photo captured — stopping camera (click and go)")
-            await glassesManager.stopStreaming()
-        }
-
-        // Send with or without image
-        do {
-            if let imageData = imageData {
-                // The image is attached, so strip the "take a picture" wording — otherwise the
-                // VLM replies "I can't take photos / please provide an image" before describing.
-                let visionPrompt = visionPromptFromCommand(prompt)
-                NSLog("[OV] Sending message with photo (%d bytes), prompt: \"%@\"", imageData.count, visionPrompt)
-                try await sendPromptToActiveBackend(visionPrompt, imageData: imageData)
-            } else {
-                NSLog("[OV] No image available — capture returned nil; NOT sending to model")
-                // Don't send a degraded text-only prompt to the model — that's what makes it
-                // reply "please provide an image". Tell the user directly and stop.
-                errorMessage = "Couldn't capture a photo (streaming: \(glassesManager.isStreaming ? "on" : "off"), registered: \(glassesManager.isRegistered ? "yes" : "no")). Try again."
-                speakResponse("I couldn't get a photo from the glasses. Please try again.")
-            }
-        } catch {
-            print("[VoiceAgent] Failed to send: \(error)")
-            errorMessage = "Failed to send: \(error.localizedDescription)"
-            agentState = isSessionActive ? .listening : .idle
-
-            // Stop streaming on error if we started it for this photo
-            if startedStreamingForPhoto && glassesManager.isStreaming {
-                await glassesManager.stopStreaming()
-            }
-        }
+        await deliverGlassesPhoto(prompt: prompt)
     }
 
     /// Capture photo from glasses and return the data
@@ -2498,39 +2573,6 @@ final class VoiceAgentViewModel: ObservableObject {
         }
 
         NSLog("[OV] Photo capture TIMED OUT after 5s")
-        return nil
-    }
-
-    /// Force a fresh live video frame, restarting the stream if it has stalled.
-    /// More reliable than the one-shot photo capture for repeated requests in a session.
-    private func freshLiveFrame() async -> Data? {
-        guard glassesManager.isRegistered else { return nil }
-        if !glassesManager.isStreaming {
-            await glassesManager.startStreaming()
-        }
-        // Wait for a NEW frame (clear first so we don't reuse a stale one).
-        glassesManager.lastFrame = nil
-        for _ in 0..<25 { // up to ~2.5s
-            if let f = glassesManager.lastFrame {
-                NSLog("[OV] fresh live frame acquired")
-                return f.jpegData(compressionQuality: 0.8)
-            }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        // Stream appears stalled — restart it once and retry.
-        NSLog("[OV] live frame stalled — restarting stream")
-        await glassesManager.stopStreaming()
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        await glassesManager.startStreaming()
-        glassesManager.lastFrame = nil
-        for _ in 0..<30 { // up to ~3s
-            if let f = glassesManager.lastFrame {
-                NSLog("[OV] fresh live frame acquired after restart")
-                return f.jpegData(compressionQuality: 0.8)
-            }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        NSLog("[OV] freshLiveFrame: STILL no frame after restart")
         return nil
     }
 
@@ -2562,12 +2604,11 @@ final class VoiceAgentViewModel: ObservableObject {
             // Photos are handled via OpenClaw's attachment system
         }
 
-        // Physical capture button on the glasses (a photo the app didn't
-        // request): a double-tap toggles live video mode. A single tap
-        // keeps today's behaviour - the photo goes no further than the
-        // callback above, so toggle photos never become a backend question.
-        glassesManager.onHardwareButtonPhoto = { [weak self] data in
-            self?.handleHardwareButtonPhoto(data)
+        // Capture button, via MWDATInputs. Works with the camera off.
+        // Short press = wake word. Double press = continuous audio conversation.
+        // Hold = one still, sent into the conversation.
+        glassesManager.onCaptureGesture = { [weak self] gesture in
+            self?.handleGlassesGesture(gesture)
         }
 
         print("[VoiceAgent] Glasses callbacks configured")
@@ -2753,49 +2794,15 @@ final class VoiceAgentViewModel: ObservableObject {
     /// Handle take_photo tool call
     private func handleTakePhotoTool(completion: @escaping (String) -> Void) async {
         print("[VoiceAgent] Handling take_photo tool")
-
-        if glassesManager.isStreaming {
-            // Capture from glasses
-            await glassesManager.capturePhoto()
-
-            // Wait for photo to be captured (via callback)
-            // Set up one-time handler for the photo
-            let originalHandler = glassesManager.onPhotoCaptured
-            glassesManager.onPhotoCaptured = { [weak self] data in
-                // Restore original handler
-                self?.glassesManager.onPhotoCaptured = originalHandler
-
-                // Send photo to OpenClaw as attachment in next message
-                Task {
-                    do {
-                        try await OpenClawService.shared.sendMessage("Here's the photo I just captured.", imageData: data)
-                        completion("Photo captured and sent for analysis.")
-                    } catch {
-                        completion("Photo captured but failed to send: \(error.localizedDescription)")
-                    }
-                }
-            }
-
-            // Timeout after 5 seconds
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self else { return }
-                if self.glassesManager.onPhotoCaptured != nil {
-                    self.glassesManager.onPhotoCaptured = originalHandler
-                    completion("Photo capture timed out.")
-                }
-            }
-        } else if let lastFrame = glassesManager.lastFrame,
-                  let jpegData = lastFrame.jpegData(compressionQuality: 0.8) {
-            // Use last frame if available
-            do {
-                try await OpenClawService.shared.sendMessage("Here's what I can see.", imageData: jpegData)
-                completion("Captured current view and sent for analysis.")
-            } catch {
-                completion("Failed to send image: \(error.localizedDescription)")
-            }
-        } else {
-            completion("Camera is not available. Please connect glasses and start streaming first.")
+        guard let data = await glassesManager.captureStandalonePhoto() else {
+            completion("Couldn't take a photo. Make sure the glasses are connected.")
+            return
+        }
+        do {
+            try await OpenClawService.shared.sendMessage("Here's the photo I just captured.", imageData: data)
+            completion("Photo captured and sent for analysis.")
+        } catch {
+            completion("Photo captured but failed to send: \(error.localizedDescription)")
         }
     }
 
@@ -2805,33 +2812,15 @@ final class VoiceAgentViewModel: ObservableObject {
 
         let prompt = args["prompt"] as? String ?? "Please describe what you see in this image."
 
-        // Capture photo and send to OpenClaw for analysis
-        if let lastFrame = glassesManager.lastFrame,
-           let jpegData = lastFrame.jpegData(compressionQuality: 0.8) {
-            do {
-                try await OpenClawService.shared.sendMessage(prompt, imageData: jpegData)
-                completion("Image captured and sent for analysis.")
-            } catch {
-                completion("Failed to analyze scene: \(error.localizedDescription)")
-            }
-        } else if glassesManager.isStreaming {
-            // Try to capture a photo
-            await glassesManager.capturePhoto()
-            // Wait briefly for photo
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            if let photoData = glassesManager.lastPhotoData {
-                glassesManager.lastPhotoData = nil
-                do {
-                    try await OpenClawService.shared.sendMessage(prompt, imageData: photoData)
-                    completion("Photo captured and sent for analysis.")
-                } catch {
-                    completion("Failed to send photo: \(error.localizedDescription)")
-                }
-            } else {
-                completion("Failed to capture photo.")
-            }
-        } else {
-            completion("Camera is not available. Please connect glasses and start streaming first, or say 'start video stream' for live mode.")
+        guard let data = await glassesManager.captureStandalonePhoto() else {
+            completion("Couldn't take a photo. Make sure the glasses are connected.")
+            return
+        }
+        do {
+            try await OpenClawService.shared.sendMessage(prompt, imageData: data)
+            completion("Photo captured and sent for analysis.")
+        } catch {
+            completion("Failed to send photo: \(error.localizedDescription)")
         }
     }
 }
@@ -2936,9 +2925,10 @@ final class BridgeAlertSpeaker: NSObject {
     /// clear the speaking state of a NEWER utterance that replaced it.
     private var speechGeneration = 0
 
-    /// Mirrors the alert output's speaking state for the poll loop's bounded wait.
+    /// Mirrors the alert output's speaking state. The poll waits on `speakToEnd`,
+    /// not on this flag going false between sentences.
     var isSpeaking: Bool {
-        synthesizer.isSpeaking || cloudSpeaking || kokoroSpeaking
+        synthesizer.isSpeaking || cloudSpeaking || kokoroSpeaking || appleUtterancesRemaining > 0
     }
 
     /// Fired when alert speech starts/stops, so the view model can pause barge-in while
@@ -2950,21 +2940,30 @@ final class BridgeAlertSpeaker: NSObject {
         synthesizer.delegate = self
     }
 
-    /// Speak the whole text in the configured voice, replacing anything this speaker
-    /// was still saying. The engine is resolved from Settings at speak time, so
-    /// changing the voice/engine in Settings changes the next alert's voice too.
-    func speak(_ text: String) {
-        stop()
+    /// Apple utterances still queued. `isSpeaking` on the synthesizer can drop between
+    /// sentences; this count is what `didFinish` drains, and it hits zero only when the
+    /// whole text has finished or been cancelled.
+    private var appleUtterancesRemaining = 0
+    private var appleCancelled = false
+    private var appleContinuation: CheckedContinuation<Bool, Never>?
+
+    /// Speak the whole text in the configured voice. Does not stop speech already in
+    /// progress — callers must not overlap (the alert queue speaks one item at a time).
+    /// Returns true only when playback of this text finished. Returns false if `stop()`
+    /// cut it (glasses short press, or an explicit disarm). No time limit.
+    func speakToEnd(_ text: String) async -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return true }
         let settings = SettingsManager.shared.settings
         switch settings.ttsEngine {
         case .grok where CloudTTSService.grok.isReady:
-            speakCloud(text, engine: dedicatedCloudEngine(for: .grok))
+            return await speakCloudToEnd(clean, engine: dedicatedCloudEngine(for: .grok))
         case .openAI where CloudTTSService.openAI.isReady:
-            speakCloud(text, engine: dedicatedCloudEngine(for: .openAI))
+            return await speakCloudToEnd(clean, engine: dedicatedCloudEngine(for: .openAI))
         case .kokoro where KokoroTTSService.shared.isModelReady:
-            speakKokoro(text, voice: settings.kokoroVoice)
+            return await speakKokoroToEnd(clean, voice: settings.kokoroVoice)
         default:
-            speakApple(text)
+            return await speakAppleToEnd(clean)
         }
     }
 
@@ -2984,58 +2983,81 @@ final class BridgeAlertSpeaker: NSObject {
         }
     }
 
-    /// Speak on a dedicated cloud instance. `CloudTTSService.speak` returns once every
-    /// sentence is QUEUED, not played out, so a watcher tracks the engine until it
-    /// drains — `isSpeaking`/`onSpeakingChanged` must describe real playback, or the
-    /// poll loop would ack (and the recognizer unpause) over still-playing audio.
-    private func speakCloud(_ text: String, engine: CloudTTSService) {
+    /// Speak on a dedicated cloud instance. `CloudTTSService.speak` returns once the
+    /// audio is QUEUED, so this waits until that engine has fully drained, or until
+    /// `stop()` bumps `speechGeneration`.
+    private func speakCloudToEnd(_ text: String, engine: CloudTTSService) async -> Bool {
         speechGeneration += 1
         let generation = speechGeneration
         cloudSpeaking = true
         onSpeakingChanged?(true)
-        Task { [weak self] in
-            await engine.speak(text)
-            while engine.isSpeaking {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-            }
-            guard let self, generation == self.speechGeneration else { return }
-            self.cloudSpeaking = false
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        await engine.speak(text)
+        while engine.isSpeaking {
+            if generation != speechGeneration { break }
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
+        let finished = generation == speechGeneration && !engine.isSpeaking
+        if finished { cloudSpeaking = false }
+        if !isSpeaking { onSpeakingChanged?(false) }
+        return finished
     }
 
     /// Speak on the shared Kokoro engine, behind its alert guard (see the type note).
-    private func speakKokoro(_ text: String, voice: String) {
+    /// `speakAlert` returns only after playback has drained, or after `stopAlert()`.
+    private func speakKokoroToEnd(_ text: String, voice: String) async -> Bool {
         speechGeneration += 1
         let generation = speechGeneration
         kokoroSpeaking = true
         onSpeakingChanged?(true)
-        Task { [weak self] in
-            // speakAlert returns only after playback has drained (it holds the guard
-            // until then), so no drain watch is needed here.
-            await KokoroTTSService.shared.speakAlert(text, voice: voice)
-            guard let self, generation == self.speechGeneration else { return }
-            self.kokoroSpeaking = false
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        await KokoroTTSService.shared.speakAlert(text, voice: voice)
+        let finished = generation == speechGeneration
+        if finished { kokoroSpeaking = false }
+        if !isSpeaking { onSpeakingChanged?(false) }
+        return finished
+    }
+
+    /// Speak in the wearer's Apple voice, one utterance per sentence. Completes from
+    /// `didFinish` when every sentence has ended, or from `didCancel` / `stop()`.
+    private func speakAppleToEnd(_ text: String) async -> Bool {
+        let sentences = TextChunking.sentences(text)
+        guard !sentences.isEmpty else { return true }
+        return await withCheckedContinuation { continuation in
+            appleContinuation = continuation
+            appleCancelled = false
+            appleUtterancesRemaining = sentences.count
+            onSpeakingChanged?(true)
+            for sentence in sentences {
+                let utterance = AVSpeechUtterance(string: sentence)
+                utterance.voice = TTSService.userVoice
+                utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+                synthesizer.speak(utterance)
+            }
         }
     }
 
-    /// Speak in the wearer's Apple voice, one utterance per sentence (the same
-    /// chunking the reply stream uses).
-    private func speakApple(_ text: String) {
-        for sentence in TextChunking.sentences(text) {
-            let utterance = AVSpeechUtterance(string: sentence)
-            utterance.voice = TTSService.userVoice
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-            synthesizer.speak(utterance)
-        }
+    /// Resume the in-flight Apple speak exactly once.
+    private func finishApple(success: Bool) {
+        guard let continuation = appleContinuation else { return }
+        appleContinuation = nil
+        appleUtterancesRemaining = 0
+        continuation.resume(returning: success && !appleCancelled)
+        if !isSpeaking { onSpeakingChanged?(false) }
     }
 
-    /// Stop every alert output. Called only from `disarmBridgeAlerts()` (an explicit
-    /// session end) and at the start of a new `speak` replacing the current alert.
+    private func noteAppleUtteranceEnded(finished: Bool) {
+        if !finished { appleCancelled = true }
+        appleUtterancesRemaining = max(0, appleUtterancesRemaining - 1)
+        guard appleUtterancesRemaining == 0 else { return }
+        finishApple(success: finished && !appleCancelled)
+    }
+
+    /// Stop every alert output. Called from `disarmBridgeAlerts()` (an explicit
+    /// session end) and from the glasses short press. A new alert does not call this.
     func stop() {
         speechGeneration += 1
+        appleCancelled = true
         synthesizer.stopSpeaking(at: .immediate)
+        finishApple(success: false)
         grokEngine?.stop()
         openAIEngine?.stop()
         cloudSpeaking = false
@@ -3043,6 +3065,7 @@ final class BridgeAlertSpeaker: NSObject {
             kokoroSpeaking = false
             KokoroTTSService.shared.stopAlert()
         }
+        if !isSpeaking { onSpeakingChanged?(false) }
     }
 }
 
@@ -3053,13 +3076,13 @@ extension BridgeAlertSpeaker: AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+            self.noteAppleUtteranceEnded(finished: true)
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+            self.noteAppleUtteranceEnded(finished: false)
         }
     }
 }

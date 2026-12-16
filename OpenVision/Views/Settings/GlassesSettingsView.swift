@@ -8,6 +8,8 @@ struct GlassesSettingsView: View {
     // MARK: - Environment
 
     @EnvironmentObject var glassesManager: GlassesManager
+    @ObservedObject private var voice = VoiceCommandService.shared
+    @ObservedObject private var metrics = MetricsCollector.shared
 
     // MARK: - State
 
@@ -19,6 +21,19 @@ struct GlassesSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Text(BuildStamp.label)
+                    .font(.caption)
+                Text(glassesManager.inputDiagnostics)
+                    .font(.caption2)
+                Text(voice.wakePulse)
+                    .font(.caption2)
+                Text(metrics.latencyLine)
+                    .font(.caption2)
+            } header: {
+                Text("Diagnóstico")
+            }
+
             // Registration Section
             Section {
                 if glassesManager.isRegistered {
@@ -158,11 +173,21 @@ struct GlassesSettingsView: View {
                     } label: {
                         Label("Capture Photo", systemImage: "camera")
                     }
-                    .disabled(!glassesManager.isStreaming)
+                    .disabled(glassesManager.connectedDevice == nil)
+
+                    HStack {
+                        Text("Buttons")
+                        Spacer()
+                        Text(glassesManager.areButtonsActive ? "Active" : "Waiting")
+                            .foregroundColor(glassesManager.areButtonsActive ? .green : .secondary)
+                    }
+                    Text(glassesManager.inputDiagnostics)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 } header: {
                     Text("Camera Controls")
                 } footer: {
-                    Text("Use camera controls to test glasses connectivity.")
+                    Text("The camera does not stream on its own. Short-press the glasses button to start listening. Double-press to enter or leave the continuous conversation (audio only, over Bluetooth). Hold the button to take one photo and send it to the assistant. Capture Photo does the same still without a video stream.")
                 }
             }
 

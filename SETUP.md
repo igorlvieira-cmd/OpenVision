@@ -137,11 +137,12 @@ APP_LINK_URL_SCHEME = openvision
 The Meta Wearables Device Access Toolkit (DAT) SDK is required for glasses integration.
 
 **Nothing to do — this is already wired up.** `project.yml` declares the SDK
-(`https://github.com/facebook/meta-wearables-dat-ios`, pinned to `0.4.0`) and pulls in
-`MWDATCore` + `MWDATCamera`, so `xcodegen generate` and a build resolve it for you.
+(`https://github.com/meta/meta-wearables-dat-ios`, pinned to `1.1.1`) and pulls in
+`MWDATCore`, `MWDATCamera`, and `MWDATInputs`, so `xcodegen generate` and a build resolve it for you.
 
-> The pin is deliberate: 0.6.0 made `StreamSession.init` inaccessible and 0.7.0 renamed the
-> type outright. Don't float it without updating `GlassesManager`.
+> The pin is exact. Don't float it without updating `GlassesManager`. 1.1.1 is the release
+> commit `09602d1` (9 Dec 2026). Button input and standalone photos are experimental and
+> have to be approved on the Wearables project.
 
 ---
 

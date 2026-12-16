@@ -286,19 +286,36 @@ You: "Ok Vision stop"               → Interrupts AI mid-speech
 [Silence for 30s]                   → Conversation ends
 ```
 
-### Live Video Mode (Gemini · OpenAI · Local)
+### Glasses button
 
-Works with whichever backend is selected — Gemini Live, OpenAI Realtime, or fully on-device SmolVLM2.
+Works with the camera off (DAT 1.1.1 button input):
+
+| Press | What it does |
+|-------|----------------|
+| Short press | Starts listening, the same as the wake word |
+| Double press | Enters or leaves the continuous conversation |
+| Hold | Takes one photo and sends it into the conversation |
+
+### Continuous conversation (audio only)
+
+Double-press, or "start video stream" on a cloud backend. Audio goes through the phone's Bluetooth link to the glasses (the kit has no audio-only session). The camera stays off. The socket is the realtime endpoint of the OpenAI base URL, so a ponte configured as `https://ponte.caedr.ai/v1` connects to `wss://ponte.caedr.ai/v1/realtime`.
 
 ```
-You: "Ok Vision, start video stream"     → Enters live video mode (uses your selected backend)
-[Glasses camera streams; the AI sees continuously]
-You: "What am I looking at?"             → AI sees and responds
-You: "And is this a good deal?"          → Keep asking — no wake word needed
-You: "Stop video"                        → Exits live video mode
+[Double-press the glasses button]            → Conversation on, camera off
+You: "What's the weather?"                   → Realtime voice, no wake word
+You: "What do you see?" / hold the button    → One photo, then the camera turns off
+[Double-press again]                         → Conversation off
 ```
 
-> On the **Local (SmolVLM2)** backend this runs **entirely on-device** (speak toward the phone; audio and vision never leave it). On **Gemini/OpenAI** the camera frames stream to the cloud provider.
+### Live video (on-device SmolVLM2 only)
+
+```
+You: "Ok Vision, start video stream"     → Camera stays on, answers on-device
+You: "What am I looking at?"             → Uses the live frame
+You: "Stop video"                        → Exits live video
+```
+
+> On **Gemini/OpenAI**, "start video stream" starts the audio conversation above. It does not stream the camera.
 
 ### On-Device Photo (SmolVLM2)
 
@@ -328,8 +345,11 @@ You: "Ok Vision, take a photo and tell me what this is"
 | "Start taking notes" … "Stop taking notes" | Meeting notes: transcript + summary with decisions and action items |
 | "Notes lena shuru karo" … "Notes band karo" / "नोट्स बंद करो" | Meeting notes in Hinglish or Hindi |
 | "What did we decide in the meeting?" / "What are my action items?" | Ask about recorded meetings |
-| "Start video stream" | Enter live video mode (Gemini / OpenAI Realtime / on-device SmolVLM2) |
-| "Stop video" | Exit live video mode |
+| Short press on the glasses | Start listening (same as the wake word) |
+| Double press on the glasses | Enter or leave the audio-only continuous conversation |
+| Hold the glasses button | Take one photo and send it into the conversation |
+| "Start video stream" | Audio conversation on Gemini/OpenAI; camera live video on SmolVLM2 |
+| "Stop video" / "stop conversation" | Leave that mode |
 | "Slash usage" / "Slash model GPT five point five" | Run a Hermes slash command or skill (Hermes, username & password) |
 | "Yes" / "No" | Answer when Hermes asks before a risky command |
 
@@ -344,8 +364,8 @@ You: "Ok Vision, take a photo and tell me what this is"
 | **Local (MLX)** | Wake word + Apple STT | **On-device** photo + live video (SmolVLM2); else via a cloud backend | Free · **fully on-device** | Private chat, face commands, **offline vision** — pick Qwen/Gemma/SmolVLM |
 | **Apple Intelligence** | Wake word + Apple STT | via a cloud backend | Free · **on-device, no download** | Private chat on iOS 26+ devices, lowest setup |
 | **OpenClaw** | Wake word + Apple STT | Photo on request | Self-hosted | Tasks, 56+ tools, control |
-| **Gemini Live** | Native VAD (always on) | Continuous 1fps video | Cloud API | Natural, low-latency conversation |
-| **OpenAI** | Wake word + Apple STT · Realtime VAD in live mode | Photo on request (GPT-4o) · **live video (Realtime `gpt-realtime`)** | Cloud API · OpenAI-compatible · or ChatGPT subscription | Cloud text + vision, live video, cross-checking |
+| **Gemini Live** | Native VAD in the audio conversation | Photo on request | Cloud API | Natural, low-latency conversation |
+| **OpenAI** | Wake word + Apple STT · Realtime VAD in the audio conversation | Photo on request | Cloud API · OpenAI-compatible · or ChatGPT subscription | Cloud text + vision, the ponte realtime bridge |
 | **Grok** | Wake word + Apple STT | Photo on request | Cloud API · or SuperGrok subscription | Fast cloud answers; pairs with the Grok voice |
 | **Hermes** | Wake word + Apple STT | Photo on request | Self-hosted | Real work on your server: its tools, memory, skills and slash commands |
 
@@ -585,7 +605,7 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ## Acknowledgments
 
-- [Meta Wearables DAT SDK](https://github.com/facebook/meta-wearables-dat-ios) - Glasses integration
+- [Meta Wearables DAT SDK](https://github.com/meta/meta-wearables-dat-ios) - Glasses integration
 - [Apple MLX](https://github.com/ml-explore/mlx-swift-lm) - On-device model inference (Qwen, Gemma, SmolVLM)
 - [Kokoro TTS](https://github.com/mlalma/kokoro-ios) - On-device neural voice (Kokoro-82M via MLX)
 - [Apple Foundation Models](https://developer.apple.com/documentation/foundationmodels) - On-device Apple Intelligence

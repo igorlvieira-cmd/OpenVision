@@ -92,10 +92,10 @@ enum Constants {
         /// Silence timeout to end command capture (seconds).
         ///
         /// FALLBACK ONLY — used when acoustic VAD is unavailable. It measures "no new transcript
-        /// for N seconds", not silence, and SFSpeechRecognizer emits partials in bursts with ~1s
-        /// gaps mid-sentence, so it has to stay long or it cuts the user off. With VAD the turn is
+        /// for N seconds", not silence. Partials can gap about 1s mid-sentence, so this stays
+        /// above that and no longer adds a flat 4s to every turn. With VAD the turn is
         /// committed from real end-of-speech plus `vadCommitGrace` instead.
-        static let silenceTimeout: TimeInterval = 4.0
+        static let silenceTimeout: TimeInterval = 2.0
 
         /// Extra wait after VAD reports end-of-speech before committing the turn (seconds).
         ///

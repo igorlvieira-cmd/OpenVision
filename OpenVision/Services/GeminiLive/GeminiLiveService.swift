@@ -332,6 +332,27 @@ final class GeminiLiveService: ObservableObject {
 
     // MARK: - Send Video
 
+    func interruptOutput() async {
+        await interrupt()
+    }
+
+    /// One still plus a text turn. Bypasses the video-frame throttle used by the live stream.
+    func sendConversationImage(_ imageData: Data, prompt: String) {
+        guard connectionState.isUsable else { return }
+        let image: [String: Any] = [
+            "realtimeInput": [
+                "video": [
+                    "mimeType": "image/jpeg",
+                    "data": imageData.base64EncodedString()
+                ]
+            ]
+        ]
+        Task {
+            try? await sendJSON(image)
+            try? await sendText(prompt)
+        }
+    }
+
     /// Send video frame to Gemini (throttled)
     func sendVideoFrame(imageData: Data) {
         guard connectionState.isUsable else { return }

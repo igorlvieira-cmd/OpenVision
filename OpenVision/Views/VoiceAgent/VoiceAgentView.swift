@@ -11,6 +11,7 @@ struct VoiceAgentView: View {
 
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var glassesManager: GlassesManager
+    @ObservedObject private var metrics = MetricsCollector.shared
 
     // MARK: - ViewModel
 
@@ -44,6 +45,22 @@ struct VoiceAgentView: View {
             VStack(spacing: 0) {
                 topBar
                     .padding(.top, 8)
+                Text(glassesManager.inputDiagnostics)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+                Text(voiceCommandService.wakePulse)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                Text(metrics.latencyLine)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
                 // Document-focus pill: visible whenever a document is "open" so the mode is never
                 // silently steering answers. Tap to release focus.
                 if let doc = documentFocus.activeDocument {
@@ -137,7 +154,22 @@ struct VoiceAgentView: View {
     private var topBar: some View {
         HStack {
             // AI Backend status (or Live Video indicator)
-            if viewModel.isLiveVideoMode {
+            if viewModel.isContinuousConversation {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(.green)
+                        .frame(width: 10, height: 10)
+                    Text("TALK")
+                        .font(.caption.bold())
+                        .foregroundColor(.white)
+                    Image(systemName: "waveform")
+                        .font(.caption)
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Theme.accent.opacity(0.9)))
+            } else if viewModel.isLiveVideoMode {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(.red)
@@ -275,7 +307,7 @@ struct VoiceAgentView: View {
     /// Map the agent state to the orb's visual mode.
     private var orbMode: SwirlOrb.Mode {
         switch viewModel.agentState {
-        case .listening: return .listening
+        case .listening, .conversation: return .listening
         case .speaking: return .speaking
         case .thinking, .toolRunning, .connecting: return .thinking
         case .idle, .liveVideo: return .idle
@@ -286,7 +318,16 @@ struct VoiceAgentView: View {
         VStack(spacing: 28) {
             // Heading / status prompt
             Group {
-                if viewModel.agentState == .liveVideo {
+                if viewModel.agentState == .conversation {
+                    VStack(spacing: 6) {
+                        Text(settingsManager.settings.backendDisplayName)
+                            .font(.headline)
+                            .foregroundColor(Theme.heading)
+                        Text("Double-press the glasses button to exit")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                } else if viewModel.agentState == .liveVideo {
                     VStack(spacing: 6) {
                         Text(settingsManager.settings.backendDisplayName)
                             .font(.headline)

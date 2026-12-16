@@ -29,6 +29,14 @@
 #    APP_STORE_CONNECT_* + arquivo .p8 gravado em passo próprio) e a CLI
 #    xcode-project aplica os perfis ao projeto e gera o IPA.
 #
+#    Push Notifications: o App ID precisa ter Push ligado ANTES deste
+#    fetch, senão o perfil gerado não contém aps-environment e o archive
+#    falha. O entitlement do app é $(APS_ENVIRONMENT): production no
+#    Release (TestFlight / App Store) e development no Debug. A Auth Key
+#    APNs (.p8) NÃO entra neste workflow nem no repositório — fica no
+#    servidor da ponte, que envia os pushes. Não confundir com o .p8 da
+#    App Store Connect usado só para assinar o IPA.
+#
 # Pin de Xcode 26.6: mesmo pin do ci.yml do repositório (o mlx-swift-lm é
 # sensível à versão do SDK). Não trocar sem testar.
 # =============================================================================
@@ -140,11 +148,12 @@ workflows:
           if [ "$STATUS" -ne 0 ]; then
             echo "===== ERROS DO ARCHIVE ====="
             security find-identity -v -p codesigning || true
-            grep -n -iE "error|failed|errsec" "$HOME/archive.log" | tail -60 || true
-            grep -n -B5 -A10 "CodeSign" "$HOME/archive.log" | tail -80 || true
+            grep -n -B5 -A10 "CodeSign" "$HOME/archive.log" | tail -40 || true
             echo "----- ultimas linhas do archive -----"
-            tail -40 "$HOME/archive.log" || true
+            tail -20 "$HOME/archive.log" || true
             if [ -f "$HOME/export.log" ]; then echo "----- export -----"; tail -20 "$HOME/export.log" || true; fi
+            echo "===== PRIMEIROS error: ====="
+            grep -n "error:" "$HOME/archive.log" | head -40 || true
             echo "===== FIM DOS ERROS ====="
             exit "$STATUS"
           fi

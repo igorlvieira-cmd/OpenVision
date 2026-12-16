@@ -23,6 +23,8 @@ final class MetricsCollector: ObservableObject {
     @Published private(set) var latestSystem: SystemMetrics?
     /// The turn currently in flight.
     @Published private(set) var currentTurn: TurnTimeline?
+    /// Seconds from end of speech to each later stage, for the on-screen line.
+    @Published private(set) var latencyLine = "latência: aguardando uma fala"
     /// Completed turns, newest first, capped at `maxHistory`.
     @Published private(set) var recentTurns: [TurnTimeline] = []
     /// True when a remote sink is attached — surfaced in settings so it's never a surprise.
@@ -139,6 +141,7 @@ final class MetricsCollector: ObservableObject {
             if let tokenCount { turn.tokenCount = (turn.tokenCount ?? 0) + tokenCount }
             if let duration { turn.generationSeconds = (turn.generationSeconds ?? 0) + duration }
             currentTurn = turn
+            publishLatency(turn)
         }
     }
 
@@ -200,6 +203,16 @@ final class MetricsCollector: ObservableObject {
         guard var turn = currentTurn, turn[keyPath: keyPath] == nil else { return }
         turn[keyPath: keyPath] = Date()
         currentTurn = turn
+        publishLatency(turn)
+    }
+
+    private func publishLatency(_ turn: TurnTimeline) {
+        func gap(_ from: Date?, _ to: Date?) -> String {
+            guard let from, let to else { return "—" }
+            return String(format: "%.1f", to.timeIntervalSince(from))
+        }
+        let end = turn.speechEndAt
+        latencyLine = "latência s fim→envio \(gap(end, turn.commitAt)) · token \(gap(end, turn.firstTokenAt)) · tts \(gap(end, turn.ttsRequestedAt)) · áudio \(gap(end, turn.firstAudioAt))"
     }
 
     private func finishTurn() {
