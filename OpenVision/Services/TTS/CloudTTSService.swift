@@ -81,7 +81,12 @@ final class CloudTTSService: ObservableObject {
         stop()
         beginStreaming()
         fallbackEnabled = appleFallback
-        for sentence in TextChunking.sentences(clean) { enqueue(sentence, voice: voice) }
+        // Whole text in ONE synthesis request: sentence-by-sentence clips
+        // strip the prosody context and make cloud voices sound foreign
+        // and choppy in Portuguese. This entry point always has the
+        // complete text (alerts, previews, finished replies); the live
+        // streaming path below keeps its per-sentence flow.
+        enqueue(clean, voice: voice)
         endStreaming()
     }
 
