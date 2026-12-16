@@ -208,7 +208,7 @@ enum CloudChat {
             if let piece = delta["content"] as? String, tools.isEmpty {
                 content += piece
                 let snapshot = content
-                await MainActor.run { onDelta(snapshot) }
+                await onDelta(snapshot)
             }
         }
         if !tools.isEmpty {

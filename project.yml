@@ -70,6 +70,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: false
         ENABLE_PREVIEWS: true
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         SWIFT_OBJC_BRIDGING_HEADER: OpenVision/OpenVision-Bridging-Header.h
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: Apple Distribution
@@ -113,12 +114,25 @@ targets:
       - name: "Stamp git commit"
         basedOnDependencyAnalysis: false
         script: |
-          SHA=$(git -C "${SRCROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+          set +e
+          SHA=$(git -C "${SRCROOT}" rev-parse --short HEAD 2>/dev/null)
+          if [ -z "$SHA" ]; then SHA=unknown; fi
           FILE="${SRCROOT}/OpenVision/BuildStamp.swift"
           if [ -f "$FILE" ]; then
-            sed -i '' "s/static let commit = \".*\"/static let commit = \"${SHA}\"/" "$FILE"
-            echo "BuildStamp commit ${SHA}"
+            /usr/bin/python3 - "$FILE" "$SHA" <<'PY'
+import pathlib, re, sys
+path, sha = sys.argv[1], sys.argv[2]
+file = pathlib.Path(path)
+file.write_text(re.sub(
+    r'static let commit = "[^"]*"',
+    f'static let commit = "{sha}"',
+    file.read_text(),
+    count=1,
+))
+print(f"BuildStamp commit {sha}")
+PY
           fi
+          exit 0
 
 packages:
   meta-wearables-dat-ios:
