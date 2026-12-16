@@ -341,8 +341,11 @@ final class GlassesManager: ObservableObject {
 
             // Subscribe before start() so the .started transition is not missed.
             wait.dataToken = cam.photo.photoDataPublisher.listen { [weak self] capture in
-                let jpeg = Self.jpegData(from: capture.imageData)
+                // The publisher callback is not on the main actor. UIImage is, so the
+                // conversion happens inside the hop, not in this closure.
+                let raw = capture.imageData
                 Task { @MainActor in
+                    let jpeg = Self.jpegData(from: raw)
                     self?.finishPhoto(wait, data: jpeg, camera: cam)
                 }
             }
@@ -605,6 +608,8 @@ final class GlassesManager: ObservableObject {
     }
 
     /// JPEG for the conversation. `camera.photo` may hand back HEIC; UIImage decodes both on iOS.
+    /// UIImage is main-actor isolated, so this must be called from the main actor.
+    @MainActor
     private static func jpegData(from data: Data) -> Data {
         guard let image = UIImage(data: data),
               let jpeg = image.jpegData(compressionQuality: 0.8) else {

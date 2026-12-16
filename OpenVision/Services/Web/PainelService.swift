@@ -235,6 +235,10 @@ struct PainelContextos: Equatable, Decodable {
 
     static let empty = PainelContextos(muse: -1, grok: -1, painel: -1)
 
+    enum CodingKeys: String, CodingKey {
+        case muse, grok, painel
+    }
+
     init(muse: Int, grok: Int, painel: Int) {
         self.muse = muse
         self.grok = grok
@@ -255,6 +259,10 @@ struct PainelChatMessage: Equatable, Decodable {
     var de: String
     var tipo: String
     var texto: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, em, de, tipo, texto
+    }
 
     init(id: Int, em: String, de: String, tipo: String, texto: String) {
         self.id = id
@@ -279,6 +287,10 @@ struct PainelChats: Equatable, Decodable {
     var tecnico: [PainelChatMessage]
 
     static let empty = PainelChats(muse: [], tecnico: [])
+
+    enum CodingKeys: String, CodingKey {
+        case muse, tecnico
+    }
 
     init(muse: [PainelChatMessage], tecnico: [PainelChatMessage]) {
         self.muse = muse
