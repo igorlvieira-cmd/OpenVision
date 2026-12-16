@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Jarvis nos óculos (desligado por padrão).** Em Ajustes → Jarvis dá para apontar a conversa contínua para um servidor Jarvis (WebSocket no formato OpenAI Realtime) com endereço e token próprios. A ponte atual continua sendo o padrão. Com o interruptor ligado, o microfone segue aberto enquanto o Jarvis fala (para cortar a resposta), a câmera só sobe se o interruptor de visão estiver ligado (no máximo 1 foto por segundo, reduzida; o aviso de cota fica em Diagnóstico), e a tela Ao vivo mostra a transcrição, as tarefas e os cartões. Abrir app ou link, navegação, lembrete e ler a área de transferência acontecem na hora. Mensagem e ligação pedem confirmação no iPhone. O servidor vendored está em `jarvis/` (ver `jarvis/README.md`).
+
 ### Changed
 - **Meta DAT SDK 0.9.0 → 1.1.1** (tag `1.1.1`, release commit `09602d1`, 9 Dec 2026). Package URL is now `github.com/meta/meta-wearables-dat-ios`. Adds `MWDATInputs`.
 - **Glasses button, without the camera streaming.** Short press starts listening, the same as the wake word. Double press enters or leaves the continuous conversation. Hold takes one photo.

@@ -436,20 +436,20 @@ final class VoiceAgentViewModel: ObservableObject {
     /// Attempting glasses is what makes iOS expose the HFP mic — so we try it directly rather than
     /// pre-checking availability (which can't see HFP until it's allowed). Returns true on glasses.
     @discardableResult
-    private func applyPreferredAudioRoute() -> Bool {
+    private func applyPreferredAudioRoute(voiceProcessing: Bool = false) -> Bool {
         // Never pick the glasses HFP mic while the camera is streaming: video saturates the
         // Bluetooth link, so the SCO audio channel can't be serviced. configureForGlasses() can
         // still "succeed" in that state, but the mic is deaf — commands are never transcribed
         // (seen when recording starts the stream before a wake-word session). Phone mic instead.
         if settingsManager.settings.preferGlassesMic, glassesManager.isRegistered,
            !glassesManager.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: !glassesManager.isStreaming)) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: !glassesManager.isStreaming, voiceProcessing: voiceProcessing)) == true {
             return true
         }
         // Glasses mic off, glasses not connected as audio, or no HFP input available → phone.
         // Loud speaker so spoken replies are audible (not the quiet earpiece).
         print("[VoiceAgent] Using iPhone mic + speaker (glasses mic off or unavailable)")
-        try? AudioSessionManager.shared.configureForPhone()
+        try? AudioSessionManager.shared.configureForPhone(voiceProcessing: voiceProcessing)
         return false
     }
 
@@ -1275,7 +1275,11 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
         guard let (service, label) = resolveLiveService() else {
-            ttsService.speak("Please configure your Gemini or OpenAI API key in settings")
+            if settingsManager.settings.jarvisEnabled {
+                ttsService.speak("Falta o endereço ou o token do Jarvis nos ajustes.")
+            } else {
+                ttsService.speak("Please configure your Gemini or OpenAI API key in settings")
+            }
             return
         }
         activeLiveService = service
@@ -1285,7 +1289,12 @@ final class VoiceAgentViewModel: ObservableObject {
         ttsService.stop()
         NeuralSpeech.stopAll()
 
-        let onGlasses = applyPreferredAudioRoute()
+        let jarvisOn = settingsManager.settings.jarvisEnabled
+        if jarvisOn && settingsManager.settings.jarvisVisionEnabled {
+            await startJarvisVision(service)
+        }
+        let onGlasses = applyPreferredAudioRoute(voiceProcessing: jarvisOn)
+        audioCapture.voiceProcessingEnabled = jarvisOn
         audioCapture.targetSampleRate = Double(service.inputSampleRate)
         audioPlayback.inputSampleRate = Double(service.outputSampleRate)
 
@@ -1337,6 +1346,7 @@ final class VoiceAgentViewModel: ObservableObject {
 
         audioCapture.stopCapture()
         audioCapture.onAudioCaptured = nil
+        audioCapture.voiceProcessingEnabled = false
         audioPlayback.teardown()
         await activeLiveService?.disconnect()
         activeLiveService = nil
@@ -1373,12 +1383,27 @@ final class VoiceAgentViewModel: ObservableObject {
         }
     }
 
+    /// Glasses frames for Jarvis only, and only while the vision switch is on.
+    /// The stream goes up before the audio route so a busy camera does not keep the deaf HFP mic.
+    private func startJarvisVision(_ service: any LiveVideoService) async {
+        glassesManager.onVideoFrame = { image in
+            guard let jpeg = image.jpegData(compressionQuality: 0.5) else { return }
+            service.sendVideoFrame(imageData: JarvisVision.jpegDownscaled(jpeg))
+        }
+        if !glassesManager.isStreaming {
+            await glassesManager.startStreaming()
+        }
+    }
+
     /// Resolve which live-video backend to use, or nil if none is configured.
     /// - OpenAI selected + API key → OpenAI Realtime
     /// - otherwise Gemini if configured (default video provider), else OpenAI if it has an API key.
     /// A ChatGPT subscription can't drive Realtime, so it falls through to Gemini.
     private func resolveLiveService() -> (service: any LiveVideoService, label: String)? {
         let settings = settingsManager.settings
+        if settings.isJarvisConfigured {
+            return (openAIRealtime, "Jarvis")
+        }
         if settings.aiBackend == .openAI && settings.isOpenAIAPIAvailable {
             return (openAIRealtime, "OpenAI Realtime")
         }
@@ -1859,6 +1884,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 let stopKeywords = ["stop video", "stop streaming", "stop live", "end video",
                                    "exit video", "disable video", "stop the video", "end live",
                                    "stop conversation", "end conversation",
+                                   "parar conversa", "encerrar conversa", "parar de ouvir",
                                    "स्टॉप", "वीडियो बंद", "बंद करो", "रुको"]
                 if (self.isLiveVideoMode || self.isContinuousConversation)
                     && stopKeywords.contains(where: { lowerText.contains($0) }) {
@@ -1890,7 +1916,12 @@ final class VoiceAgentViewModel: ObservableObject {
 
         service.onOutputTranscription = { [weak self] text in
             Task { @MainActor in
-                self?.aiTranscript = text
+                guard let self else { return }
+                if self.settingsManager.settings.jarvisEnabled {
+                    self.aiTranscript += text
+                } else {
+                    self.aiTranscript = text
+                }
             }
         }
 

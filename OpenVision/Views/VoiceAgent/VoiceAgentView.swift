@@ -16,6 +16,8 @@ struct VoiceAgentView: View {
     // MARK: - ViewModel
 
     @StateObject private var viewModel = VoiceAgentViewModel()
+    @ObservedObject private var jarvis = JarvisSessionStore.shared
+    @State private var showJarvis = false
 
     // MARK: - Observed services
     // Only the services whose @Published state the body reacts to directly. They are the same
@@ -93,6 +95,10 @@ struct VoiceAgentView: View {
                     .padding(.top, 8)
                     .transition(.opacity)
                 }
+                if settingsManager.settings.jarvisEnabled, let card = jarvis.cards.last {
+                    JarvisCardBanner(summary: card.summary)
+                        .padding(.top, 8)
+                }
                 Spacer()
                 centerContent
                 Spacer()
@@ -146,6 +152,30 @@ struct VoiceAgentView: View {
         // Observe VoiceCommandService state changes
         .onChange(of: voiceCommandService.state) { newState in
             viewModel.voiceStateChanged(newState)
+        }
+        .sheet(isPresented: $showJarvis) {
+            NavigationStack {
+                JarvisAoVivoView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Fechar") { showJarvis = false }
+                        }
+                    }
+            }
+        }
+        .alert(
+            "Confirmar no iPhone?",
+            isPresented: Binding(
+                get: { jarvis.pendingPhone != nil },
+                set: { if !$0 { Task { await JarvisPhoneCoordinator.shared.cancelPending() } } }
+            )
+        ) {
+            Button("Confirmar") { Task { await JarvisPhoneCoordinator.shared.confirmPending() } }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text(jarvis.pendingPhone?.action == "call"
+                 ? "O Jarvis quer fazer uma ligação. Só segue se você confirmar aqui."
+                 : "O Jarvis quer enviar uma mensagem. Só segue se você confirmar aqui.")
         }
     }
 
@@ -225,6 +255,18 @@ struct VoiceAgentView: View {
                     .padding(.horizontal, 4)
             }
             .accessibilityLabel(meetingNotes.isActive ? "Stop meeting notes" : "Start meeting notes")
+
+            if settingsManager.settings.jarvisEnabled {
+                Button {
+                    showJarvis = true
+                } label: {
+                    Image(systemName: "text.bubble")
+                        .font(.title2)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 4)
+                }
+                .accessibilityLabel("Conversa e tarefas do Jarvis")
+            }
 
             // POV recording toggle (glasses video + as-heard audio → Photos).
             if glassesManager.isRegistered {

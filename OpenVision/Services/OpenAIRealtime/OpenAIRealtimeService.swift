@@ -58,7 +58,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     // MARK: - Configuration
 
     private var settings: AppSettings { SettingsManager.shared.settings }
-    private var apiKey: String { settings.openAIAPIKey }
+    private var apiKey: String { JarvisRoute.token(settings) }
 
     private var videoFPS: Int {
         max(1, settings.geminiVideoFPS)   // reuse the shared "live video fps" preference
@@ -87,7 +87,10 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     // MARK: - Video Throttling
 
     private var lastFrameTime: Date = .distantPast
-    private var frameInterval: TimeInterval { 1.0 / Double(videoFPS) }
+    private var frameInterval: TimeInterval {
+        if settings.jarvisEnabled { return JarvisVision.minInterval }
+        return 1.0 / Double(videoFPS)
+    }
 
     // MARK: - Initialization
 
@@ -170,7 +173,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     /// Derive the Realtime WebSocket URL from the configured OpenAI base URL.
     /// e.g. https://api.openai.com/v1 → wss://api.openai.com/v1/realtime?model=gpt-realtime
     private func buildWebSocketURL() -> URL? {
-        var base = settings.openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = JarvisRoute.baseURL(settings).trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base = String(base.dropLast()) }
         if base.hasPrefix("https://") {
             base = "wss://" + base.dropFirst("https://".count)
@@ -271,7 +274,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     // MARK: - Send Audio
 
     func sendAudio(data: Data) {
-        guard connectionState.isUsable, !isModelSpeaking else { return }
+        let keepMic = JarvisRoute.sendsMicDuringPlayback(settings)
+        guard connectionState.isUsable, keepMic || !isModelSpeaking else { return }
 
         let message: [String: Any] = [
             "type": "input_audio_buffer.append",
@@ -291,6 +295,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     func sendConversationImage(_ imageData: Data, prompt: String) {
         guard connectionState.isUsable else { return }
+        let imageData = preparedFrame(imageData)
         let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
         let item: [String: Any] = [
             "type": "conversation.item.create",
@@ -317,9 +322,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         guard now.timeIntervalSince(lastFrameTime) >= frameInterval else { return }
         lastFrameTime = now
 
-        // Add the frame as an image message. It becomes visual context for the model's next reply;
-        // it does NOT trigger a response on its own (server VAD drives responses off speech).
-        let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
+        let payload = preparedFrame(imageData)
+        let dataURL = "data:image/jpeg;base64,\(payload.base64EncodedString())"
         let message: [String: Any] = [
             "type": "conversation.item.create",
             "item": [
@@ -333,7 +337,18 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         Task { try? await sendJSON(message) }
     }
 
-    // MARK: - Send JSON
+    private func preparedFrame(_ data: Data) -> Data {
+        settings.jarvisEnabled ? JarvisVision.jpegDownscaled(data) : data
+    }
+
+    func sendPhoneResult(id: String, result: String) async {
+        let message: [String: Any] = [
+            "type": "jarvis.phone_action_result",
+            "id": id,
+            "result": result,
+        ]
+        try? await sendJSON(message)
+    }
 
     private func sendJSON(_ object: [String: Any]) async throws {
         guard let webSocket = webSocket else { throw AIBackendError.notConnected }
@@ -393,16 +408,14 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                 onAudioReceived?(audio)
             }
 
-        case "response.output_audio_transcript.delta":
-            if let text = json["delta"] as? String, !text.isEmpty {
-                onOutputTranscription?(text)
-            }
-
         case "conversation.item.input_audio_transcription.completed":
             let itemID = json["item_id"] as? String ?? "current"
             let transcript = json["transcript"] as? String ?? inputTranscriptionDeltas[itemID] ?? ""
             inputTranscriptionDeltas.removeValue(forKey: itemID)
-            if !transcript.isEmpty { onInputTranscription?(transcript, true) }
+            if !transcript.isEmpty {
+                if settings.jarvisEnabled { JarvisSessionStore.shared.commitUser(transcript) }
+                onInputTranscription?(transcript, true)
+            }
 
         case "conversation.item.input_audio_transcription.delta":
             let itemID = json["item_id"] as? String ?? "current"
@@ -410,13 +423,37 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             if !delta.isEmpty {
                 let transcript = Self.mergeInputTranscription(inputTranscriptionDeltas[itemID] ?? "", with: delta)
                 inputTranscriptionDeltas[itemID] = transcript
+                if settings.jarvisEnabled { JarvisSessionStore.shared.setUserDraft(transcript) }
                 onInputTranscription?(transcript, false)
             }
 
+        case "response.output_audio_transcript.delta":
+            if let text = json["delta"] as? String, !text.isEmpty {
+                if settings.jarvisEnabled { JarvisSessionStore.shared.appendAssistant(text) }
+                onOutputTranscription?(text)
+            }
+
         case "response.done", "response.output_audio.done":
+            if settings.jarvisEnabled { JarvisSessionStore.shared.finishAssistant() }
             isModelSpeaking = false
             isProcessing = false
             onTurnComplete?()
+
+        case "jarvis.card":
+            if let card = JarvisCard(json: json) { JarvisSessionStore.shared.add(card: card) }
+
+        case "jarvis.task":
+            if let task = JarvisTask(json: json) { JarvisSessionStore.shared.upsert(task: task) }
+
+        case "jarvis.phone_action":
+            if let request = JarvisPhoneRequest(json: json) {
+                Task { await JarvisPhoneCoordinator.shared.handle(request) }
+            }
+
+        case "jarvis.falar":
+            if let texto = json["texto"] as? String, !texto.isEmpty {
+                TTSService.shared.speak(texto)
+            }
 
         case "error":
             let detail = ((json["error"] as? [String: Any])?["message"] as? String) ?? "unknown error"
