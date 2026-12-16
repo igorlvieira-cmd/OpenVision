@@ -470,26 +470,23 @@ final class GlassesManager: ObservableObject {
         }
 
         let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            var resumed = false
+            let gate = ResumeOnce()
             sessionStateTask = Task { @MainActor [weak self] in
                 for await state in stateStream {
                     let label = String(describing: state)
                     print("[GlassesManager] Device session state: \(label)")
                     self?.sessionStateText = label
-                    guard !resumed else { continue }
-                    if state == .started || state == .stopped {
-                        resumed = true
+                    if state == .started || state == .stopped, gate.claim() {
                         continuation.resume(returning: state == .started)
                     }
                 }
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: false)
+                if gate.claim() {
+                    continuation.resume(returning: false)
+                }
             }
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                guard !resumed else { return }
-                resumed = true
+                guard gate.claim() else { return }
                 self?.sessionStateText = "timeout"
                 continuation.resume(returning: false)
             }
@@ -753,5 +750,18 @@ private final class PhotoWait {
         stateToken = nil
         continuation?.resume(returning: data)
         continuation = nil
+    }
+}
+
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }
