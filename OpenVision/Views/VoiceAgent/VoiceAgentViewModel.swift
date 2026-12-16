@@ -9,6 +9,7 @@
 
 import SwiftUI
 import Speech
+import AVFoundation
 
 @MainActor
 final class VoiceAgentViewModel: ObservableObject {
@@ -66,10 +67,20 @@ final class VoiceAgentViewModel: ObservableObject {
     /// Whether bridge alert delivery is ARMED. Deliberately separate from `isSessionActive`:
     /// that flag tracks a conversation TURN and collapses on the ~4s silence timeout, which
     /// used to cancel the poll task almost immediately — proactive alerts were then only ever
-    /// spoken right after the wearer said something. Arming happens in `startSession()` and
-    /// disarming only on an explicit end (`stopSession()` / the "stop" full stop), so alerts
-    /// can arrive while the session sits open between turns.
+    /// spoken right after the wearer said something. Arming happens in `startSession()` AND
+    /// whenever the app is in the foreground (`onAppear()` / return to foreground), because
+    /// the wearer expects the bridge to reach them with the app open even without a wake
+    /// word. Disarming happens only on an explicit end (the session button / the "stop"
+    /// full stop) — a conversation-timeout teardown does NOT disarm (see
+    /// `stopSession(endingAlerts:)`).
     private var bridgeAlertsArmed = false
+    /// Speech output dedicated to bridge alerts (see `BridgeAlertSpeaker` at the bottom of
+    /// this file): NOT one of the shared reply engines, so a turn teardown stopping those
+    /// engines (`ttsService.stop()` / `NeuralSpeech.stopAll()`) cannot cut an alert off
+    /// mid-sentence, the way it did when alerts shared the reply path.
+    private let bridgeAlertSpeaker = BridgeAlertSpeaker()
+    /// Re-arms bridge alerts whenever the app returns to the foreground.
+    private var bridgeAlertsForegroundObserver: NSObjectProtocol?
     private var backendTurnGeneration = 0
 
     /// Sentence-streaming TTS (Apple only): how many characters of the streamed reply have
@@ -145,6 +156,23 @@ final class VoiceAgentViewModel: ObservableObject {
         // so without this, the wake word stayed dead until you tapped the mic button.
         if voiceCommandService.authorizationStatus == .authorized && !voiceCommandService.isListening {
             startWakeWordListening()
+        }
+        // Bridge alerts are not gated on the wake word: with the app in front, the wearer
+        // expects the bridge to reach them without starting a voice session. Arm polling
+        // here and on every return to foreground. Delivery still waits for a quiet moment,
+        // and speaking works without a session (see `speakBridgeAlert`).
+        armBridgeAlerts()
+        registerBridgeAlertsForegroundObserver()
+    }
+
+    /// Arm bridge alerts again each time the app comes back to the foreground (the main
+    /// view stays on screen across backgrounding, so `onAppear` alone would miss it).
+    private func registerBridgeAlertsForegroundObserver() {
+        guard bridgeAlertsForegroundObserver == nil else { return }
+        bridgeAlertsForegroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.armBridgeAlerts() }
         }
     }
 
@@ -429,8 +457,14 @@ final class VoiceAgentViewModel: ObservableObject {
         }
     }
 
-    func stopSession() {
-        disarmBridgeAlerts()
+    /// End the voice session. `endingAlerts` distinguishes an EXPLICIT end (the session
+    /// button, a full stop, meeting notes taking the mic) from a conversation-timeout
+    /// teardown: the timeout path passes false so bridge alert delivery stays armed and
+    /// is not cancelled mid-alert — the timeout firing 4s into an alert used to disarm
+    /// the poll task AND stop every shared speech engine, killing the alert after its
+    /// first sentence and losing its ack.
+    func stopSession(endingAlerts: Bool = true) {
+        if endingAlerts { disarmBridgeAlerts() }
         cancelPendingAnswer()
         // If in live video mode, stop it first
         if isLiveVideoMode {
@@ -758,7 +792,10 @@ final class VoiceAgentViewModel: ObservableObject {
                 return
             }
             print("[VoiceAgent] Conversation timeout - returning to idle")
-            self.stopSession()
+            // A silence timeout is the natural end of a TURN, not the wearer ending the
+            // session: tear the turn down but leave bridge alerts armed (and their
+            // dedicated speaker unstopped) so proactive delivery survives it.
+            self.stopSession(endingAlerts: false)
         }
 
         // Setup AI service callbacks for responses
@@ -2044,10 +2081,21 @@ final class VoiceAgentViewModel: ObservableObject {
     /// speak each new alert aloud, so an escalation's summary reaches the wearer's ear
     /// without opening WhatsApp. The queue lives on the configured OpenAI backend's host,
     /// under the same Base URL + token, so polling only runs for that backend in API-key
-    /// mode. Armed by `startSession()`, disarmed by `stopSession()` / `performFullStop()` —
-    /// NOT tied to `isSessionActive`, which collapses between conversation turns (see
-    /// `bridgeAlertsArmed`).
+    /// mode. Armed by `startSession()` and by the app being in the foreground, disarmed
+    /// only on an explicit end — NOT tied to `isSessionActive`, which collapses between
+    /// conversation turns (see `bridgeAlertsArmed`).
     private func armBridgeAlerts() {
+        // While an alert plays, pause barge-in so the recognizer doesn't transcribe the
+        // alert's own audio as a command (the same protection reply speech gets). Only
+        // unpause when nothing else is speaking either.
+        bridgeAlertSpeaker.onSpeakingChanged = { [weak self] speaking in
+            guard let self else { return }
+            if speaking {
+                self.voiceCommandService.isBargeInPaused = true
+            } else if !self.ttsService.isSpeaking, !NeuralSpeech.isAnySpeaking {
+                self.voiceCommandService.isBargeInPaused = false
+            }
+        }
         bridgeAlertsArmed = true
         startBridgeAlertPolling()
     }
@@ -2055,6 +2103,15 @@ final class VoiceAgentViewModel: ObservableObject {
     private func disarmBridgeAlerts() {
         bridgeAlertsArmed = false
         stopBridgeAlertPolling()
+        // An explicit end silences an alert mid-speech too ("stop" means stop).
+        bridgeAlertSpeaker.stop()
+    }
+
+    /// Fire a delivery ack on a task of its own. The poll task can be cancelled at any
+    /// moment (re-arm, teardown), and a URLSession call made from a cancelled task throws
+    /// before the request ever leaves — the ack must not depend on the poll task living.
+    private func acknowledgeBridgeAlert(id: String, baseURL: String, apiKey: String) {
+        Task { await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: id) }
     }
 
     private func startBridgeAlertPolling() {
@@ -2083,7 +2140,7 @@ final class VoiceAgentViewModel: ObservableObject {
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
             if spokenBridgeAlertIDs.contains(alert.id) {
                 // Already spoken this session; only the ack can have failed — retry it.
-                await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
+                acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
                 continue
             }
             // Never talk over a reply or an in-flight turn: wait for a quiet moment, but
@@ -2094,12 +2151,14 @@ final class VoiceAgentViewModel: ObservableObject {
             guard quiet else { continue }
             speakBridgeAlert(alert.text)
             spokenBridgeAlertIDs.insert(alert.id)
-            // Bounded wait for the speech to play out (~12 chars/sec of speech, capped at
-            // 30s). Ack either way: a stuck engine must not wedge the queue or make the
-            // same alert repeat on every cycle.
+            // Bounded wait for the alert to play out on its dedicated synthesizer
+            // (~12 chars/sec of speech, capped at 30s). The ack then fires detached
+            // (see `acknowledgeBridgeAlert`), so it lands even if this poll task is
+            // cancelled meanwhile: a stuck or cut engine must not wedge the queue, lose
+            // the ack, or make the same alert repeat on every cycle.
             let speechBudget = min(30, max(6, Double(alert.text.count) / 12))
-            await waitForSpeechToFinish(timeout: speechBudget)
-            await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
+            await waitForBridgeAlertSpeech(timeout: speechBudget)
+            acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
         }
     }
 
@@ -2114,22 +2173,34 @@ final class VoiceAgentViewModel: ObservableObject {
         return !ttsService.isSpeaking && !NeuralSpeech.isAnySpeaking && !commandTurnActive
     }
 
-    /// Speak a bridge alert through the SAME sentence-streaming machinery as replies
-    /// (`feedStreamingSpeech`): open a streamed utterance on the active engine, feed it one
-    /// sentence at a time, then close it, so a multi-sentence alert is spoken in full. The
-    /// old path (`speakNotice`) handed the whole text to the engine in one fire-and-forget
-    /// shot, which on device stopped after the first sentence. The reply stream's shared
-    /// state (stream position, metrics, History) is NOT touched — those belong to command
-    /// turns, and the caller only invokes this at a quiet moment, so no reply stream is live.
+    /// Speak a bridge alert on the DEDICATED alert synthesizer (`BridgeAlertSpeaker`),
+    /// one utterance per sentence, so a multi-sentence alert is spoken in full. The reply
+    /// engines are deliberately NOT used: every session/turn teardown stops them
+    /// (`stopSession()` → `ttsService.stop()` / `NeuralSpeech.stopAll()`), and the
+    /// conversation-timeout teardown fires ~4s into any turn — sharing those engines is
+    /// what cut alerts off after the first sentence even after the polling itself was
+    /// decoupled from the turn. The dedicated synthesizer is stopped only by an explicit
+    /// disarm (see `disarmBridgeAlerts`).
     private func speakBridgeAlert(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        let engine = neuralTTS
-        if let engine { engine.beginStreaming() } else { ttsService.beginStreaming() }
-        for sentence in TextChunking.sentences(clean) {
-            if let engine { engine.speakChunk(sentence) } else { ttsService.speakChunk(sentence) }
+        // With no live voice session, nothing has configured the audio session yet, so
+        // the alert could play on the wrong route or nowhere. Configure the output route
+        // exactly like a session would: this only sets the AVAudioSession category and
+        // active state — it starts neither the recognizer nor the microphone.
+        if !isSessionActive { applyPreferredAudioRoute() }
+        bridgeAlertSpeaker.speak(clean, voice: TTSService.userVoice)
+    }
+
+    /// Wait for the dedicated alert synthesizer to go quiet, up to `timeout`. (The shared
+    /// `waitForSpeechToFinish` watches the reply engines; alert speech lives elsewhere.)
+    private func waitForBridgeAlertSpeech(timeout: TimeInterval) async {
+        // Give the synthesizer a moment to start, then wait for it to go quiet.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, bridgeAlertSpeaker.isSpeaking {
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        if let engine { engine.endStreaming() } else { ttsService.endStreaming() }
     }
 
     // MARK: - Face recognition
@@ -2771,5 +2842,67 @@ enum TextChunking {
         let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tail.isEmpty { result.append(tail) }
         return result
+    }
+}
+
+// MARK: - Bridge alert speech
+
+/// Speech output dedicated to bridge alerts, on its OWN `AVSpeechSynthesizer`.
+///
+/// Why a separate synthesizer: every session/turn teardown stops the shared speech
+/// engines — `stopSession()` calls `ttsService.stop()` (the TTSService singleton's
+/// synthesizer) and `NeuralSpeech.stopAll()` (Kokoro + both cloud engines). The
+/// conversation-timeout teardown fires ~4s into a turn, so any alert spoken on a shared
+/// engine died with the turn, after about one sentence. This synthesizer is an instance
+/// owned by the view model and reached by NONE of those stop paths; the only stop it
+/// obeys is its own, called from `disarmBridgeAlerts()` on an explicit session end.
+@MainActor
+final class BridgeAlertSpeaker: NSObject {
+    private let synthesizer = AVSpeechSynthesizer()
+
+    /// Mirrors the synthesizer's speaking state for the poll loop's bounded wait.
+    var isSpeaking: Bool { synthesizer.isSpeaking }
+
+    /// Fired when alert speech starts/stops, so the view model can pause barge-in while
+    /// an alert plays (the recognizer must not transcribe the alert's own audio).
+    var onSpeakingChanged: ((Bool) -> Void)?
+
+    override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    /// Speak the whole text, one utterance per sentence (the same chunking the reply
+    /// stream uses), replacing anything this speaker was still saying.
+    func speak(_ text: String, voice: AVSpeechSynthesisVoice?) {
+        synthesizer.stopSpeaking(at: .immediate)
+        for sentence in TextChunking.sentences(text) {
+            let utterance = AVSpeechUtterance(string: sentence)
+            utterance.voice = voice
+            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            synthesizer.speak(utterance)
+        }
+    }
+
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+}
+
+extension BridgeAlertSpeaker: AVSpeechSynthesizerDelegate {
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.onSpeakingChanged?(true) }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            if !self.synthesizer.isSpeaking { self.onSpeakingChanged?(false) }
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            if !self.synthesizer.isSpeaking { self.onSpeakingChanged?(false) }
+        }
     }
 }
