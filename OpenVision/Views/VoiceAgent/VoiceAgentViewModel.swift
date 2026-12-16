@@ -51,6 +51,9 @@ final class VoiceAgentViewModel: ObservableObject {
     // De-dup: the last command we processed and when (drops duplicate recognizer emissions).
     private var lastProcessedCommand = ""
     private var lastProcessedAt = Date.distantPast
+    /// Last physical-button photo from the glasses, for double-tap detection
+    /// (two button photos <=1.5s apart toggle live video mode).
+    private var lastHardwareButtonPhotoAt: Date?
     private var hasRequestedSpeechAuth = false
 
     /// The live-video backend currently driving audio/video (Gemini or OpenAI Realtime).
@@ -1196,6 +1199,32 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     // MARK: - Live Video Mode
+
+    /// Physical capture button on the glasses, via GlassesManager's
+    /// hardware-photo callback. Two presses within 1.5s toggle live video
+    /// mode; the mode's own spoken confirmations ("Live video mode
+    /// active" / "Live video mode ended") are the feedback, so nothing
+    /// extra is spoken here. A single press is not a toggle: the photo
+    /// stays a plain photo, exactly as before. The DAT camera stream
+    /// must be running for a press to reach the app at all - always
+    /// true inside live mode (so the button reliably exits it), and
+    /// true while recording or otherwise streaming.
+    private func handleHardwareButtonPhoto(_ data: Data) {
+        let now = Date()
+        if let last = lastHardwareButtonPhotoAt, now.timeIntervalSince(last) <= 1.5 {
+            lastHardwareButtonPhotoAt = nil
+            print("[VoiceAgent] Glasses button double-tap - toggling live video mode")
+            Task { @MainActor in
+                if isLiveVideoMode {
+                    await stopLiveVideoMode()
+                } else {
+                    await startLiveVideoMode()
+                }
+            }
+        } else {
+            lastHardwareButtonPhotoAt = now
+        }
+    }
 
     /// Start live video mode - Gemini handles both audio and video
     private func startLiveVideoMode() async {
@@ -2531,6 +2560,14 @@ final class VoiceAgentViewModel: ObservableObject {
         glassesManager.onPhotoCaptured = { data in
             print("[VoiceAgent] Photo captured: \(data.count) bytes")
             // Photos are handled via OpenClaw's attachment system
+        }
+
+        // Physical capture button on the glasses (a photo the app didn't
+        // request): a double-tap toggles live video mode. A single tap
+        // keeps today's behaviour - the photo goes no further than the
+        // callback above, so toggle photos never become a backend question.
+        glassesManager.onHardwareButtonPhoto = { [weak self] data in
+            self?.handleHardwareButtonPhoto(data)
         }
 
         print("[VoiceAgent] Glasses callbacks configured")

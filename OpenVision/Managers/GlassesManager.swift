@@ -58,6 +58,10 @@ final class GlassesManager: ObservableObject {
     private var photoDataListenerToken: (any AnyListenerToken)?
     private var errorListenerToken: (any AnyListenerToken)?
 
+    /// Set by capturePhoto() so the photo it produces isn't mistaken for a
+    /// physical-button press when it lands on the photo publisher.
+    private var appCaptureInFlight = false
+
     // MARK: - Callbacks
 
     /// Called when a video frame is received
@@ -69,6 +73,12 @@ final class GlassesManager: ObservableObject {
 
     /// Called when a photo is captured
     var onPhotoCaptured: ((Data) -> Void)?
+
+    /// Called when a photo arrives that the app did NOT request: while a
+    /// camera stream is running, pressing the glasses' physical capture
+    /// button delivers the photo to the app instead of saving it on the
+    /// glasses. App-initiated captures (capturePhoto()) never fire this.
+    var onHardwareButtonPhoto: ((Data) -> Void)?
 
     // MARK: - Initialization
 
@@ -288,7 +298,9 @@ final class GlassesManager: ObservableObject {
 
         // Non-throwing since 0.9.0; failures surface as StreamError.photoCaptureFailed
         // on the error publisher, which setupStreamListeners already routes to errorMessage.
+        appCaptureInFlight = true
         if !stream.capturePhoto(format: .jpeg) {
+            appCaptureInFlight = false
             errorMessage = "Failed to start photo capture"
             print("[GlassesManager] capturePhoto returned false")
         }
@@ -357,8 +369,16 @@ final class GlassesManager: ObservableObject {
         photoDataListenerToken = stream.photoDataPublisher.listen { [weak self] photoData in
             Task { @MainActor in
                 let data = photoData.data
+                // A photo the app asked for (capturePhoto) is a photo/tool
+                // result; one it didn't ask for is the wearer pressing the
+                // glasses' physical capture button during the stream.
+                let requestedByApp = self?.appCaptureInFlight ?? false
+                self?.appCaptureInFlight = false
                 self?.lastPhotoData = data
                 self?.onPhotoCaptured?(data)
+                if !requestedByApp {
+                    self?.onHardwareButtonPhoto?(data)
+                }
                 print("[GlassesManager] Photo captured: \(data.count) bytes")
             }
         }
