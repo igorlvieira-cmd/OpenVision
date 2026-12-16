@@ -1388,7 +1388,8 @@ final class VoiceAgentViewModel: ObservableObject {
     private func startJarvisVision(_ service: any LiveVideoService) async {
         glassesManager.onVideoFrame = { image in
             guard let jpeg = image.jpegData(compressionQuality: 0.5) else { return }
-            service.sendVideoFrame(imageData: JarvisVision.jpegDownscaled(jpeg))
+            let frame = JarvisVision.jpegDownscaled(jpeg)
+            service.sendVideoFrame(imageData: frame)
         }
         if !glassesManager.isStreaming {
             await glassesManager.startStreaming()

@@ -40,6 +40,7 @@ enum JarvisVision {
         now.timeIntervalSince(last) >= minInterval
     }
 
+    @MainActor
     static func jpegDownscaled(_ data: Data, maxEdge: CGFloat = JarvisVision.maxEdge, quality: CGFloat = 0.5) -> Data {
         guard !data.isEmpty, let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
             return data
@@ -76,7 +77,7 @@ enum JarvisPhoneSafety {
     }
 }
 
-struct JarvisPhoneRequest: Equatable {
+struct JarvisPhoneRequest: Equatable, Sendable {
     var id: String
     var action: String
     var value: String
@@ -235,13 +236,13 @@ final class JarvisSessionStore: ObservableObject {
 
 @MainActor
 enum JarvisPhoneRunner {
-    static var openLink: (URL) -> Void = { url in
+    static var openLink: @MainActor (URL) -> Void = { url in
         UIApplication.shared.open(url)
     }
-    static var readClipboard: () -> String = {
+    static var readClipboard: @MainActor () -> String = {
         UIPasteboard.general.string ?? ""
     }
-    static var addReminder: (String) async -> String = { title in
+    static var addReminder: @MainActor (String) async -> String = { title in
         let args: [String: Any] = ["title": title]
         return (try? await ReminderTool().execute(args: args)) ?? "Não consegui criar o lembrete."
     }
