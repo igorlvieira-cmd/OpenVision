@@ -120,17 +120,17 @@ targets:
           FILE="${SRCROOT}/OpenVision/BuildStamp.swift"
           if [ -f "$FILE" ]; then
             /usr/bin/python3 - "$FILE" "$SHA" <<'PY'
-import pathlib, re, sys
-path, sha = sys.argv[1], sys.argv[2]
-file = pathlib.Path(path)
-file.write_text(re.sub(
-    r'static let commit = "[^"]*"',
-    f'static let commit = "{sha}"',
-    file.read_text(),
-    count=1,
-))
-print(f"BuildStamp commit {sha}")
-PY
+          import pathlib, re, sys
+          path, sha = sys.argv[1], sys.argv[2]
+          file = pathlib.Path(path)
+          file.write_text(re.sub(
+          r'static let commit = "[^"]*"',
+          f'static let commit = "{sha}"',
+          file.read_text(),
+          count=1,
+          ))
+          print(f"BuildStamp commit {sha}")
+          PY
           fi
           exit 0
 
