@@ -30,12 +30,7 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Published UI state
 
-    @Published var isSessionActive = false {
-        didSet {
-            // Ponte proactive alerts are only spoken while a session is open.
-            if isSessionActive { startBridgeAlertPolling() } else { stopBridgeAlertPolling() }
-        }
-    }
+    @Published var isSessionActive = false
     @Published var agentState: AgentState = .idle
     @Published var userTranscript = ""
     @Published var aiTranscript = ""
@@ -68,6 +63,13 @@ final class VoiceAgentViewModel: ObservableObject {
     /// (dedup so a failed ack doesn't make the same alert be read out twice).
     private var bridgeAlertsTask: Task<Void, Never>?
     private var spokenBridgeAlertIDs: Set<String> = []
+    /// Whether bridge alert delivery is ARMED. Deliberately separate from `isSessionActive`:
+    /// that flag tracks a conversation TURN and collapses on the ~4s silence timeout, which
+    /// used to cancel the poll task almost immediately — proactive alerts were then only ever
+    /// spoken right after the wearer said something. Arming happens in `startSession()` and
+    /// disarming only on an explicit end (`stopSession()` / the "stop" full stop), so alerts
+    /// can arrive while the session sits open between turns.
+    private var bridgeAlertsArmed = false
     private var backendTurnGeneration = 0
 
     /// Sentence-streaming TTS (Apple only): how many characters of the streamed reply have
@@ -298,6 +300,7 @@ final class VoiceAgentViewModel: ObservableObject {
 
         isSessionActive = true
         agentState = .connecting
+        armBridgeAlerts()
 
         // Model memory follows the History conversation window (5-min inactivity), NOT the wake
         // session — every "Ok Vision" starts a new session, so clearing here made "what were we
@@ -370,6 +373,7 @@ final class VoiceAgentViewModel: ObservableObject {
 
             } catch {
                 errorMessage = "Failed to connect: \(error.localizedDescription)"
+                disarmBridgeAlerts()
                 isSessionActive = false
                 agentState = .idle
             }
@@ -426,6 +430,7 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     func stopSession() {
+        disarmBridgeAlerts()
         cancelPendingAnswer()
         // If in live video mode, stop it first
         if isLiveVideoMode {
@@ -523,6 +528,7 @@ final class VoiceAgentViewModel: ObservableObject {
         }
 
         // Go quiet: end the turn, return to wake-word idle. Say "Ok Vision" to start again.
+        disarmBridgeAlerts()
         userTranscript = ""
         aiTranscript = ""
         currentToolName = nil
@@ -2034,11 +2040,23 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Ponte proactive alerts
 
-    /// While a session is open, poll the bridge backend's alert queue every 12s and speak
-    /// each new alert aloud, so an escalation's summary reaches the wearer's ear without
-    /// opening WhatsApp. The queue lives on the configured OpenAI backend's host, under
-    /// the same Base URL + token, so polling only runs for that backend in API-key mode.
-    /// Started/stopped by the `isSessionActive` didSet, which covers every session path.
+    /// While bridge alerts are armed, poll the bridge backend's alert queue every 12s and
+    /// speak each new alert aloud, so an escalation's summary reaches the wearer's ear
+    /// without opening WhatsApp. The queue lives on the configured OpenAI backend's host,
+    /// under the same Base URL + token, so polling only runs for that backend in API-key
+    /// mode. Armed by `startSession()`, disarmed by `stopSession()` / `performFullStop()` —
+    /// NOT tied to `isSessionActive`, which collapses between conversation turns (see
+    /// `bridgeAlertsArmed`).
+    private func armBridgeAlerts() {
+        bridgeAlertsArmed = true
+        startBridgeAlertPolling()
+    }
+
+    private func disarmBridgeAlerts() {
+        bridgeAlertsArmed = false
+        stopBridgeAlertPolling()
+    }
+
     private func startBridgeAlertPolling() {
         let settings = settingsManager.settings
         guard settings.aiBackend == .openAI, settings.isOpenAIAPIAvailable else { return }
@@ -2062,7 +2080,7 @@ final class VoiceAgentViewModel: ObservableObject {
         let apiKey = settings.openAIAPIKey
         let alerts = await BridgeAlertsService.fetchPending(baseURL: baseURL, apiKey: apiKey)
         for alert in alerts where !alert.text.isEmpty {
-            guard isSessionActive, !Task.isCancelled else { return }
+            guard bridgeAlertsArmed, !Task.isCancelled else { return }
             if spokenBridgeAlertIDs.contains(alert.id) {
                 // Already spoken this session; only the ack can have failed — retry it.
                 await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
@@ -2071,7 +2089,7 @@ final class VoiceAgentViewModel: ObservableObject {
             // Never talk over a reply: wait for a quiet moment, speak the alert with the
             // same voice as replies (speakNotice), wait for it to finish, then ack it.
             await waitForSpeechToFinish(timeout: 60)
-            guard isSessionActive, !Task.isCancelled else { return }
+            guard bridgeAlertsArmed, !Task.isCancelled else { return }
             speakNotice(alert.text)
             spokenBridgeAlertIDs.insert(alert.id)
             await waitForSpeechToFinish(timeout: 120)
