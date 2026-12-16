@@ -17,6 +17,8 @@ final class OpenAIService: ObservableObject {
 
     /// Called with the assistant's reply text (spoken via TTS by VoiceAgentView).
     var onAgentMessage: ((String) -> Void)?
+    /// Cumulative reply text while the Chat Completions stream is still open.
+    var onPartialReply: ((String) -> Void)?
     /// Called when processing starts/stops (drives the thinking/listening state).
     var onProcessingChanged: ((Bool) -> Void)?
 
@@ -49,8 +51,21 @@ final class OpenAIService: ObservableObject {
                 throw OpenAIError.badURL
             }
             let apiKey = settings.openAIAPIKey
+            let partial = onPartialReply
             reply = try await CloudChat.chatCompletionsReply(
-                text: text, imageData: imageData, model: settings.openAIModel, label: "OpenAI"
+                text: text, imageData: imageData, model: settings.openAIModel, label: "OpenAI",
+                onDelta: ChatStream(
+                    request: { body in
+                        var request = URLRequest(url: url)
+                        request.httpMethod = "POST"
+                        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                        request.httpBody = body
+                        request.timeoutInterval = 240
+                        return request
+                    },
+                    yield: { snapshot in partial?(snapshot) }
+                )
             ) { body in
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"

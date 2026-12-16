@@ -123,15 +123,17 @@ final class AudioSessionManager {
     /// activate the session *first* — only then does iOS expose the HFP input in `availableInputs`
     /// (this is what previously made the glasses mic undetectable: the phone route disallows HFP).
     @discardableResult
-    func configureForGlasses() throws -> Bool {
-        // Match OpenGlasses: `.default` mode + `.mixWithOthers` so the recognizer's session COEXISTS
-        // with the glasses camera's Bluetooth stream instead of taking exclusive HFP control. With
-        // `.voiceChat` + `.duckOthers` the camera stream killed the HFP mic (and iOS wouldn't revive
-        // it); `.mixWithOthers` keeps the glasses mic alive through photo capture.
+    func configureForGlasses(exclusiveMic: Bool = false) throws -> Bool {
+        // `.mixWithOthers` lets the recognizer coexist with a camera stream. With no stream it
+        // also keeps this session from owning the mic in the foreground, so the wake word stays
+        // deaf until the app is backgrounded and the audio mode takes the session. Exclusive
+        // record is the foreground path. A live camera stream still mixes.
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+        if !exclusiveMic { options.insert(.mixWithOthers) }
         try audioSession.setCategory(
             .playAndRecord,
             mode: .default,
-            options: [.mixWithOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            options: options
         )
         try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 

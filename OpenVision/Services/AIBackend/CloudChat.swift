@@ -8,6 +8,11 @@
 
 import Foundation
 
+struct ChatStream {
+    let request: (Data) throws -> URLRequest
+    let yield: @MainActor (String) -> Void
+}
+
 @MainActor
 enum CloudChat {
 
@@ -25,6 +30,7 @@ enum CloudChat {
         system: String? = nil,
         offerTools: Bool = true,
         maxTokens: Int? = 400,
+        onDelta: ChatStream? = nil,
         send: (Data) async throws -> (Data, URLResponse)
     ) async throws -> String {
         // Build the user content: plain string for text-only, or the multimodal array with an
@@ -66,6 +72,28 @@ enum CloudChat {
             ]
             if offerTools { body["tools"] = tools }
             if let maxTokens { body["max_tokens"] = maxTokens }
+            if let onDelta {
+                body["stream"] = true
+                let message = try await consumeChatStream(
+                    request: try onDelta.request(JSONSerialization.data(withJSONObject: body)),
+                    onDelta: onDelta.yield
+                )
+                if let toolCalls = message["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                    messages.append(message)
+                    for call in toolCalls {
+                        let id = call["id"] as? String ?? ""
+                        let fn = call["function"] as? [String: Any]
+                        let toolName = fn?["name"] as? String ?? ""
+                        let result = await runTool(toolName, arguments: fn?["arguments"] as? String)
+                        messages.append(["role": "tool", "tool_call_id": id, "content": result])
+                    }
+                    continue
+                }
+                guard let reply = (message["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty else {
+                    throw CloudChatError.emptyReply(label)
+                }
+                return reply
+            }
             let (data, response) = try await send(try JSONSerialization.data(withJSONObject: body))
             guard let http = response as? HTTPURLResponse else { throw CloudChatError.noResponse(label) }
             guard (200...299).contains(http.statusCode) else {
@@ -146,6 +174,56 @@ enum CloudChat {
     }
 
     // MARK: - Transport
+
+    nonisolated static func consumeChatStream(request: URLRequest, onDelta: @escaping @MainActor (String) -> Void) async throws -> [String: Any] {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw CloudChatError.api("stream", errorMessage(from: data) ?? "HTTP \(code)")
+        }
+        var content = ""
+        var tools: [Int: (id: String, name: String, arguments: String)] = [:]
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choice = (obj["choices"] as? [[String: Any]])?.first,
+                  let delta = choice["delta"] as? [String: Any] else { continue }
+            if let calls = delta["tool_calls"] as? [[String: Any]] {
+                for call in calls {
+                    let index = call["index"] as? Int ?? 0
+                    var slot = tools[index] ?? (id: "", name: "", arguments: "")
+                    if let id = call["id"] as? String { slot.id = id }
+                    if let fn = call["function"] as? [String: Any] {
+                        if let name = fn["name"] as? String { slot.name += name }
+                        if let args = fn["arguments"] as? String { slot.arguments += args }
+                    }
+                    tools[index] = slot
+                }
+            }
+            if let piece = delta["content"] as? String, tools.isEmpty {
+                content += piece
+                let snapshot = content
+                await MainActor.run { onDelta(snapshot) }
+            }
+        }
+        if !tools.isEmpty {
+            let calls: [[String: Any]] = tools.keys.sorted().map { index in
+                let slot = tools[index]!
+                return [
+                    "id": slot.id,
+                    "type": "function",
+                    "function": ["name": slot.name, "arguments": slot.arguments]
+                ]
+            }
+            return ["role": "assistant", "tool_calls": calls]
+        }
+        return ["role": "assistant", "content": content]
+    }
 
     /// Chat Completions can drop a keep-alive connection between the multiple round-trips of a
     /// tool-calling loop (URLError -1005 "network connection lost", or a transient timeout). These

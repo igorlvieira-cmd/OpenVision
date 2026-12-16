@@ -113,6 +113,7 @@ final class VoiceCommandService: ObservableObject {
     /// spins a tight infinite loop that freezes the app. We coalesce restarts to at most one
     /// every `minRestartInterval`.
     private var lastRecognizerRestart = Date.distantPast
+    private var lastRouteInputs: [String] = []
     private var wakeWordRestartScheduled = false
     private let minRestartInterval: TimeInterval = 0.6
 
@@ -365,11 +366,16 @@ final class VoiceCommandService: ObservableObject {
     private func handleRouteChange(_ note: Notification) {
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
-        // setCategory during our own reactivation posts categoryChange, and starting
-        // the engine posts routeConfigurationChange. Ignoring both stops a restart loop.
-        // Device changes (Bluetooth HFP connect/disconnect) still restart the mic.
-        if reason == .categoryChange || reason == .routeConfigurationChange { return }
-        reactivateWakeWord(reason: "rota Bluetooth", rebuildEngine: false)
+        // setCategory during our own reactivation posts categoryChange. Ignoring it
+        // stops a restart loop. routeConfigurationChange is how HFP actually arrives
+        // after setPreferredInput; ignore it only when the input ports did not change,
+        // and rebuild the engine when they did so the tap is not left on the old mic.
+        if reason == .categoryChange { return }
+        let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue)
+        if reason == .routeConfigurationChange, inputs == lastRouteInputs { return }
+        let changed = inputs != lastRouteInputs
+        lastRouteInputs = inputs
+        reactivateWakeWord(reason: "rota Bluetooth", rebuildEngine: changed)
     }
 
     /// Bring the wake-word mic back. Counts and logs each attempt that is not throttled.
@@ -400,7 +406,7 @@ final class VoiceCommandService: ObservableObject {
         let settings = SettingsManager.shared.settings
         if settings.preferGlassesMic, GlassesManager.shared.isRegistered,
            !GlassesManager.shared.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: true)) == true {
             return
         }
         try? AudioSessionManager.shared.configureForPhone()
@@ -435,6 +441,9 @@ final class VoiceCommandService: ObservableObject {
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
         request.shouldReportPartialResults = true
         request.taskHint = .search
+        if speechRecognizer?.supportsOnDeviceRecognition == true {
+            request.requiresOnDeviceRecognition = true
+        }
         var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision"]
         if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
         request.contextualStrings = phrases

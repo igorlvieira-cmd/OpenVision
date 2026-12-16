@@ -443,7 +443,7 @@ final class VoiceAgentViewModel: ObservableObject {
         // (seen when recording starts the stream before a wake-word session). Phone mic instead.
         if settingsManager.settings.preferGlassesMic, glassesManager.isRegistered,
            !glassesManager.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: !glassesManager.isStreaming)) == true {
             return true
         }
         // Glasses mic off, glasses not connected as audio, or no HFP input available → phone.
@@ -836,6 +836,11 @@ final class VoiceAgentViewModel: ObservableObject {
         // Shared reply/state wiring — every AIBackend reports through the same two callbacks,
         // so wire them once for all. (Gemini Live is a streaming session and delivers replies
         // via its own transcription callbacks below; its protocol callbacks are inert.)
+        OpenAIService.shared.onPartialReply = { [weak self] snapshot in
+            guard let self, self.backendTurnGeneration == self.conversationGeneration else { return }
+            MetricsCollector.shared.markFirstToken()
+            self.feedStreamingSpeech(snapshot, isFinal: false)
+        }
         for backend in AIBackendRegistry.all {
             backend.onAgentMessage = { [weak self] (message: String) in
                 guard let self else { return }
@@ -2128,7 +2133,7 @@ final class VoiceAgentViewModel: ObservableObject {
     private func applyMeetingAudioRoute() {
         if settingsManager.settings.meetingMicSource == .glasses, glassesManager.isRegistered,
            !glassesManager.isStreaming,
-           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+           (try? AudioSessionManager.shared.configureForGlasses(exclusiveMic: true)) == true {
             NSLog("[Meeting] using the glasses mic")
             return
         }
