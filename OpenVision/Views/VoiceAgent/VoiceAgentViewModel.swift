@@ -2086,15 +2086,50 @@ final class VoiceAgentViewModel: ObservableObject {
                 await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
                 continue
             }
-            // Never talk over a reply: wait for a quiet moment, speak the alert with the
-            // same voice as replies (speakNotice), wait for it to finish, then ack it.
-            await waitForSpeechToFinish(timeout: 60)
+            // Never talk over a reply or an in-flight turn: wait for a quiet moment, but
+            // BOUNDED — if none comes within ~10s, defer this alert to the next poll cycle
+            // (left unspoken and unacked, so it is retried) instead of blocking the queue.
+            let quiet = await waitForQuietMoment(timeout: 10)
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
-            speakNotice(alert.text)
+            guard quiet else { continue }
+            speakBridgeAlert(alert.text)
             spokenBridgeAlertIDs.insert(alert.id)
-            await waitForSpeechToFinish(timeout: 120)
+            // Bounded wait for the speech to play out (~12 chars/sec of speech, capped at
+            // 30s). Ack either way: a stuck engine must not wedge the queue or make the
+            // same alert repeat on every cycle.
+            let speechBudget = min(30, max(6, Double(alert.text.count) / 12))
+            await waitForSpeechToFinish(timeout: speechBudget)
             await BridgeAlertsService.acknowledge(baseURL: baseURL, apiKey: apiKey, id: alert.id)
         }
+    }
+
+    /// Wait until no speech is playing and no command turn is in flight, up to `timeout`.
+    /// Returns false on timeout so the caller can defer instead of talking over a reply.
+    private func waitForQuietMoment(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !ttsService.isSpeaking, !NeuralSpeech.isAnySpeaking, !commandTurnActive { return true }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return !ttsService.isSpeaking && !NeuralSpeech.isAnySpeaking && !commandTurnActive
+    }
+
+    /// Speak a bridge alert through the SAME sentence-streaming machinery as replies
+    /// (`feedStreamingSpeech`): open a streamed utterance on the active engine, feed it one
+    /// sentence at a time, then close it, so a multi-sentence alert is spoken in full. The
+    /// old path (`speakNotice`) handed the whole text to the engine in one fire-and-forget
+    /// shot, which on device stopped after the first sentence. The reply stream's shared
+    /// state (stream position, metrics, History) is NOT touched — those belong to command
+    /// turns, and the caller only invokes this at a quiet moment, so no reply stream is live.
+    private func speakBridgeAlert(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let engine = neuralTTS
+        if let engine { engine.beginStreaming() } else { ttsService.beginStreaming() }
+        for sentence in TextChunking.sentences(clean) {
+            if let engine { engine.speakChunk(sentence) } else { ttsService.speakChunk(sentence) }
+        }
+        if let engine { engine.endStreaming() } else { ttsService.endStreaming() }
     }
 
     // MARK: - Face recognition
