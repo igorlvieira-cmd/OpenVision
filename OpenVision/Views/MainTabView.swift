@@ -1,5 +1,5 @@
 // OpenVision - MainTabView.swift
-// Main tab navigation: Voice Agent, Meetings, History, Settings
+// Main tab navigation: Voice Agent, Meetings, History, Painel, Settings
 
 import SwiftUI
 
@@ -20,6 +20,7 @@ struct MainTabView: View {
         case voice = "Voice"
         case meetings = "Meetings"
         case history = "History"
+        case painel = "Painel"
         case settings = "Settings"
 
         var icon: String {
@@ -27,6 +28,7 @@ struct MainTabView: View {
             case .voice: return "waveform.circle.fill"
             case .meetings: return "note.text"
             case .history: return "clock.fill"
+            case .painel: return "square.grid.2x2"
             case .settings: return "gearshape.fill"
             }
         }
@@ -36,6 +38,7 @@ struct MainTabView: View {
             case .voice: return "waveform.circle.fill"
             case .meetings: return "note.text"
             case .history: return "clock.fill"
+            case .painel: return "square.grid.2x2.fill"
             case .settings: return "gearshape.fill"
             }
         }
@@ -65,6 +68,12 @@ struct MainTabView: View {
                     Label(Tab.history.rawValue, systemImage: Tab.history.icon)
                 }
                 .tag(Tab.history)
+
+            PainelView()
+                .tabItem {
+                    Label(Tab.painel.rawValue, systemImage: Tab.painel.icon)
+                }
+                .tag(Tab.painel)
 
             // Settings Tab
             SettingsView()
