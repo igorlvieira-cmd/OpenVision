@@ -181,6 +181,10 @@ final class AudioSessionManager {
         return nil
     }
 
+    var outputPorts: [AVAudioSession.Port] {
+        audioSession.currentRoute.outputs.map(\.portType)
+    }
+
     /// True when this process already has a play-and-record session with an input.
     /// Background alert speech uses it; we do not start a silent player to fake it.
     var canSpeakInBackground: Bool {

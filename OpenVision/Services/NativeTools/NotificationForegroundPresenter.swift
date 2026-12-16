@@ -34,6 +34,10 @@ final class NotificationForegroundPresenter: NSObject, UNUserNotificationCenterD
         // For our own timer/alarm/pomodoro alerts, also play an in-app chime — the notification's own
         // sound is suppressed while our audio session is active and doesn't sound in silent mode.
         let id = notification.request.identifier
+        if id.hasPrefix(BridgeAlertSilentBanner.identifierPrefix) {
+            completionHandler([.banner, .list])
+            return
+        }
         if id.hasPrefix("timer-") || id.hasPrefix("alarm-") || id.hasPrefix("pomodoro-") {
             Task { @MainActor in SoundService.shared.playAlert() }
         }

@@ -12,7 +12,9 @@
 //
 // VoiceAgentViewModel polls this while a session is active and speaks each new alert.
 
+import AVFoundation
 import Foundation
+import UserNotifications
 
 /// One undelivered alert from the bridge backend's /alerts queue.
 ///
@@ -110,6 +112,44 @@ struct BridgeAlertSpeechQueue: Equatable {
         guard current == nil, !pending.isEmpty else { return nil }
         current = pending.removeFirst()
         return current
+    }
+}
+
+enum BridgeAlertDelivery: Equatable {
+    case speakOnGlasses
+    case silentBanner
+
+    var playsTTS: Bool {
+        switch self {
+        case .speakOnGlasses:
+            return true
+        case .silentBanner:
+            return false
+        }
+    }
+}
+
+enum BridgeAlertRoute {
+    static func delivery(outputPorts: [AVAudioSession.Port]) -> BridgeAlertDelivery {
+        let onGlasses = outputPorts.contains { $0 == .bluetoothHFP || $0 == .bluetoothA2DP }
+        return onGlasses ? .speakOnGlasses : .silentBanner
+    }
+}
+
+enum BridgeAlertSilentBanner {
+    static let identifierPrefix = "bridge-alert-"
+
+    static func post(id: String, text: String) async {
+        guard await NativeToolSupport.ensureNotificationAuth() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Grok"
+        content.body = text
+        let request = UNNotificationRequest(
+            identifier: identifierPrefix + id,
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(request)
     }
 }
 

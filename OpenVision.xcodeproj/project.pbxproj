@@ -93,6 +93,7 @@
 		8A6467FB1A9E725FBEF8B262 /* CloudTTSFallbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D73C5CCFE6382A4B4234D4A /* CloudTTSFallbackTests.swift */; };
 		A1B2C3D4E5F64789A0B1C2D3 /* GlassesButtonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F6074891A1B2C3D4 /* GlassesButtonTests.swift */; };
 		C3D4E5F60718293A4B5C6D7E /* BridgeAlertQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E8F /* BridgeAlertQueueTests.swift */; };
+		A9C0D1E2F30415263748596A /* BridgeAlertRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1E2F30415263748596A7B /* BridgeAlertRouteTests.swift */; };
 		8BB3557D9BE4E9F2399BDBC1 /* VoiceAgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 601D21AA8114E457F40C6C4A /* VoiceAgentView.swift */; };
 		91FCB6DAB24AAC4CC4CA9A47 /* GrokSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 179C0876BB1891478A806702 /* GrokSettingsView.swift */; };
 		92C71533063AC23805A32861 /* SettingsSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50F1F8FB3F5F4D700EA591B /* SettingsSecrets.swift */; };
@@ -208,6 +209,7 @@
 		5D73C5CCFE6382A4B4234D4A /* CloudTTSFallbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudTTSFallbackTests.swift; sourceTree = "<group>"; };
 		B2C3D4E5F6074891A1B2C3D4 /* GlassesButtonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesButtonTests.swift; sourceTree = "<group>"; };
 		D4E5F60718293A4B5C6D7E8F /* BridgeAlertQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeAlertQueueTests.swift; sourceTree = "<group>"; };
+		B0D1E2F30415263748596A7B /* BridgeAlertRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeAlertRouteTests.swift; sourceTree = "<group>"; };
 		5D83F733F1799E2675A34CC4 /* OpenAISettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAISettingsView.swift; sourceTree = "<group>"; };
 		601D21AA8114E457F40C6C4A /* VoiceAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAgentView.swift; sourceTree = "<group>"; };
 		605D6841BA373D249632606F /* TimerTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimerTool.swift; sourceTree = "<group>"; };
@@ -749,6 +751,7 @@
 				5D73C5CCFE6382A4B4234D4A /* CloudTTSFallbackTests.swift */,
 				B2C3D4E5F6074891A1B2C3D4 /* GlassesButtonTests.swift */,
 				D4E5F60718293A4B5C6D7E8F /* BridgeAlertQueueTests.swift */,
+				B0D1E2F30415263748596A7B /* BridgeAlertRouteTests.swift */,
 				F3B6D907C4E58B269F507182 /* PainelDecodingTests.swift */,
 				F66778899AABBCCDDEE00FF1 /* PushAndWakeKeepAliveTests.swift */,
 				39552315579536D518404FED /* DocumentChunkingTests.swift */,
@@ -932,6 +935,7 @@
 				8A6467FB1A9E725FBEF8B262 /* CloudTTSFallbackTests.swift in Sources */,
 				A1B2C3D4E5F64789A0B1C2D3 /* GlassesButtonTests.swift in Sources */,
 				C3D4E5F60718293A4B5C6D7E /* BridgeAlertQueueTests.swift in Sources */,
+				A9C0D1E2F30415263748596A /* BridgeAlertRouteTests.swift in Sources */,
 				04C7EA18D5F69C37A0618293 /* PainelDecodingTests.swift in Sources */,
 				E55F66778899AABBCCDDEEFF /* PushAndWakeKeepAliveTests.swift in Sources */,
 				E9628B20FB4654FBBFC61EF9 /* DocumentChunkingTests.swift in Sources */,

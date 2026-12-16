@@ -2284,9 +2284,9 @@ final class VoiceAgentViewModel: ObservableObject {
         await drainAlertSpeechQueue(baseURL: baseURL, apiKey: apiKey)
     }
 
-    /// Speak queued alerts one at a time. The next starts only after the current one
-    /// reports that playback actually finished. There is no duration cap. An alert is
-    /// acked only then. A short press (`stop`) ends the current item without an ack
+    /// Deliver queued alerts one at a time. On the glasses the next starts only after
+    /// playback finishes. Off the glasses a silent banner is the delivery. An alert is
+    /// acked only then. A short press (`stop`) ends the current speech without an ack
     /// and without starting whatever is still queued.
     private func drainAlertSpeechQueue(baseURL: String, apiKey: String) async {
         while bridgeAlertsArmed, !Task.isCancelled {
@@ -2295,7 +2295,15 @@ final class VoiceAgentViewModel: ObservableObject {
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
             guard quiet else { return }
             guard alertSpeechQueue.current?.id == item.id else { return }
-            let finished = await speakBridgeAlert(item.spokenText)
+            let delivery = BridgeAlertRoute.delivery(outputPorts: AudioSessionManager.shared.outputPorts)
+            let finished: Bool
+            switch delivery {
+            case .speakOnGlasses:
+                finished = await speakBridgeAlert(item.spokenText)
+            case .silentBanner:
+                await BridgeAlertSilentBanner.post(id: item.id, text: item.spokenText)
+                finished = true
+            }
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
             if !finished {
                 alertSpeechQueue.interrupt()
@@ -2334,19 +2342,6 @@ final class VoiceAgentViewModel: ObservableObject {
     private func speakBridgeAlert(_ text: String) async -> Bool {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return true }
-        // With no live voice session, nothing has configured the audio session yet, so
-        // the alert could play on the wrong route or nowhere — UNLESS the wake-word
-        // recognizer is listening: then the session is already configured and active,
-        // and reconfiguring it (setCategory + setActive under the recognizer's running
-        // AVAudioEngine) silently stops that engine. VoiceCommandService installs no
-        // configuration-change observer and a starved recognizer delivers neither a
-        // final result nor an error, so its restart path never fires — after the first
-        // proactive alert the wake word heard nothing until some other flow restarted
-        // listening. (The safe pattern for touching the route is
-        // `configureAudioForGlasses()`: stop listening, re-route, restart.) So: set the
-        // route up ourselves only when nothing is listening; alert speech plays on the
-        // recognizer's live session as-is, exactly like reply speech does in a session.
-        if !isSessionActive, !voiceCommandService.isListening { applyPreferredAudioRoute() }
         return await bridgeAlertSpeaker.speakToEnd(clean)
     }
 
