@@ -114,6 +114,12 @@ final class VoiceCommandService: ObservableObject {
     /// every `minRestartInterval`.
     private var lastRecognizerRestart = Date.distantPast
     private var lastRouteInputs: [String] = []
+    private let bufferClock = BufferClock()
+    private var recognitionStartedAt = Date.distantPast
+    private var heartbeat: Timer?
+    private var errorStreak = 0
+    private var lastErrorCode = 0
+    @Published private(set) var wakePulse = "hey Muse: parado · buffer —"
     private var wakeWordRestartScheduled = false
     private let minRestartInterval: TimeInterval = 0.6
 
@@ -147,6 +153,51 @@ final class VoiceCommandService: ObservableObject {
         setupActivationSound()
         setupSpeechDetector()
         installLifetimeAudioObservers()
+        installHeartbeat()
+    }
+
+    /// Keeps the recognizer alive in the background. Apple ends an SFSpeech task after about a
+    /// minute, and that end often never calls back once the app is suspended, so the engine
+    /// looks alive while "Hey Muse" is dead. Restart before the limit, and rebuild if buffers stop.
+    private func installHeartbeat() {
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.beatWakeWord() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        heartbeat = timer
+    }
+
+    private func beatWakeWord() {
+        let bufferAge = Date().timeIntervalSince(bufferClock.last)
+        let taskAge = Date().timeIntervalSince(recognitionStartedAt)
+        publishWakePulse(bufferAge: bufferAge)
+        let settings = SettingsManager.shared.settings
+        guard settings.wakeWordEnabled, !isSuspended else { return }
+        let background = UIApplication.shared.applicationState != .active
+        if background && !settings.keepWakeWordInBackground { return }
+        guard authorizationStatus == .authorized else { return }
+        let engineDead = audioEngine?.isRunning != true || (isListening && bufferAge > 4)
+        if engineDead {
+            if !isListening && !background { return }
+            reactivateWakeWord(reason: "sem buffer", rebuildEngine: true)
+            return
+        }
+        guard isListening else { return }
+        let waiting = state == .idle || (state == .conversationMode && currentTranscription.isEmpty)
+        if waiting && (recognitionTask == nil || taskAge > 40) {
+            let reason = recognitionTask == nil ? "tarefa morta" : "limite 40s"
+            reactivateWakeWord(reason: reason, rebuildEngine: recognitionTask == nil)
+        }
+    }
+
+    private func publishWakePulse(bufferAge: TimeInterval) {
+        let restartAgo = lastRecognizerRestart == .distantPast
+            ? "—"
+            : String(format: "%.0fs", Date().timeIntervalSince(lastRecognizerRestart))
+        let buffers = bufferClock.last == .distantPast ? "—" : String(format: "%.0fs", bufferAge)
+        let error = lastErrorCode == 0 ? "—" : "\(lastErrorCode)"
+        let reason = WakeWordReactivationLog.shared.state.lastReason
+        wakePulse = "hey Muse: \(state) · reinícios \(WakeWordReactivationLog.shared.state.count) · há \(restartAgo) (\(reason.isEmpty ? "—" : reason)) · erro \(error) · buffer há \(buffers)"
     }
 
     /// Wire VAD events and load the model. The model load is async and may fail (no assets, older
@@ -282,8 +333,10 @@ final class VoiceCommandService: ObservableObject {
         // must not touch main-actor state. `feed` only converts + buffers, handing full chunks to
         // the detector's own consumer (see SpeechActivityDetector's threading note).
         let detector = speechDetector
+        let clock = bufferClock
         if let reason = OVCatchException({
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
+                clock.mark()
                 recognitionRequest.append(buffer)
                 detector.feed(buffer)
             }
@@ -317,6 +370,7 @@ final class VoiceCommandService: ObservableObject {
                 self.restartIfRecognizerEnded(result: result, error: error)
             }
         }
+        recognitionStartedAt = Date()
 
         isListening = true
         state = isWakeWordEnabled ? .idle : .listening
@@ -358,9 +412,10 @@ final class VoiceCommandService: ObservableObject {
         let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
         if type == .began {
             print("[WakeWord] interrupção começou")
+            publishWakePulse(bufferAge: Date().timeIntervalSince(bufferClock.last))
             return
         }
-        reactivateWakeWord(reason: "interrupção encerrada", rebuildEngine: false)
+        reactivateWakeWord(reason: "interrupção encerrada", rebuildEngine: true)
     }
 
     private func handleRouteChange(_ note: Notification) {
@@ -400,6 +455,7 @@ final class VoiceCommandService: ObservableObject {
         } else {
             try? startListening()
         }
+        publishWakePulse(bufferAge: Date().timeIntervalSince(bufferClock.last))
     }
 
     private func restorePreferredAudioRoute() {
@@ -453,6 +509,11 @@ final class VoiceCommandService: ObservableObject {
     /// idling for the wake word that would silently kill listening ("responds once in a while"),
     /// so restart a fresh recognizer whenever the task ends and we're still meant to be listening.
     private func restartIfRecognizerEnded(result: SFSpeechRecognitionResult?, error: Error?) {
+        if let ns = error as NSError? {
+            errorStreak = ns.code == lastErrorCode ? errorStreak + 1 : 1
+            lastErrorCode = ns.code
+            print("[VoiceCommand] Recognizer error \(ns.domain) \(ns.code)")
+        }
         let ended = (error != nil) || (result?.isFinal ?? false)
         // Idle (wake-word) AND conversation mode both rely on an always-running recognizer with no
         // other flow to revive it. Restricting this to `.idle` caused a deaf-mic race: an empty
@@ -460,7 +521,8 @@ final class VoiceCommandService: ObservableObject {
         // conversation timeout returned to idle with a dead recognizer — and every "Ok Vision"
         // after that hit silence. (`.listening`/`.processing` are excluded on purpose: their
         // restarts are owned by handleCommandComplete / the TTS flow.)
-        let needsAlwaysOnRecognizer = (state == .idle && isWakeWordEnabled) || state == .conversationMode
+        let died = error != nil
+        let needsAlwaysOnRecognizer = (state == .idle && isWakeWordEnabled) || state == .conversationMode || (died && state == .listening)
         guard ended, isListening, needsAlwaysOnRecognizer else { return }
         if let error { print("[VoiceCommand] Recognizer ended (\(error.localizedDescription)) — will relaunch listener") }
         scheduleWakeWordRestart()
@@ -472,7 +534,8 @@ final class VoiceCommandService: ObservableObject {
     private func scheduleWakeWordRestart() {
         guard !wakeWordRestartScheduled else { return }   // coalesce a burst of "ended" callbacks
         wakeWordRestartScheduled = true
-        let delay = max(0, minRestartInterval - Date().timeIntervalSince(lastRecognizerRestart))
+        let penalty: TimeInterval = errorStreak > 3 ? 5 : 0
+        let delay = max(penalty, minRestartInterval - Date().timeIntervalSince(lastRecognizerRestart))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.wakeWordRestartScheduled = false
@@ -589,8 +652,10 @@ final class VoiceCommandService: ObservableObject {
         // cached converter is built for the OLD format and would emit garbage — drop it.
         speechDetector.reset()
         let detector = speechDetector
+        let clock = bufferClock
         if let reason = OVCatchException({
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
+                clock.mark()
                 recognitionRequest.append(buffer)
                 detector.feed(buffer)
             }
@@ -611,6 +676,7 @@ final class VoiceCommandService: ObservableObject {
             }
         }
 
+        recognitionStartedAt = Date()
         print("[VoiceCommand] Restarted recognition (cleared buffer)")
         // Restart churn is the proxy for recognizer health: a high rate here is what shreds
         // transcripts into fragments like "53258 Okay Vision".
@@ -1024,6 +1090,23 @@ final class VoiceCommandService: ObservableObject {
     private func playActivation() {
         activationSound?.currentTime = 0
         activationSound?.play()
+    }
+}
+
+final class BufferClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date.distantPast
+
+    func mark() {
+        lock.lock()
+        date = Date()
+        lock.unlock()
+    }
+
+    var last: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return date
     }
 }
 
