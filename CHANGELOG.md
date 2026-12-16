@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Meta DAT SDK 0.9.0 → 1.1.1** (tag `1.1.1`, release commit `09602d1`, 9 Dec 2026). Package URL is now `github.com/meta/meta-wearables-dat-ios`. Adds `MWDATInputs`.
+- **Glasses button, without the camera streaming.** Short press starts listening, the same as the wake word. Double press enters or leaves the continuous conversation. Hold takes one photo.
+- **Continuous conversation is audio only.** It uses the existing realtime websocket (`wss://` + the OpenAI base URL + `/realtime`, so the ponte at `https://ponte.caedr.ai/v1` becomes `wss://ponte.caedr.ai/v1/realtime`). Mic and speaker are the iPhone's Bluetooth HFP link to the glasses. The kit still has no audio-only session. The camera does not stream in this mode.
+- **Photo on request** uses experimental `camera.photo` (one still, then the camera turns off). Voice ("take a photo", "what do you see", "tira uma foto", "o que você vê") or holding the glasses button sends that still into the conversation. On-device SmolVLM2 "start video stream" still streams the camera; that is the only continuous-camera path.
+
 ## [2.15.0] - 2026-12-13
 
 ### Added

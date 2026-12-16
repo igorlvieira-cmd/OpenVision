@@ -158,11 +158,18 @@ struct GlassesSettingsView: View {
                     } label: {
                         Label("Capture Photo", systemImage: "camera")
                     }
-                    .disabled(!glassesManager.isStreaming)
+                    .disabled(glassesManager.connectedDevice == nil)
+
+                    HStack {
+                        Text("Buttons")
+                        Spacer()
+                        Text(glassesManager.areButtonsActive ? "Active" : "Waiting")
+                            .foregroundColor(glassesManager.areButtonsActive ? .green : .secondary)
+                    }
                 } header: {
                     Text("Camera Controls")
                 } footer: {
-                    Text("Use camera controls to test glasses connectivity.")
+                    Text("The camera does not stream on its own. Short-press the glasses button to start listening. Double-press to enter or leave the continuous conversation (audio only, over Bluetooth). Hold the button to take one photo and send it to the assistant. Capture Photo does the same still without a video stream.")
                 }
             }
 

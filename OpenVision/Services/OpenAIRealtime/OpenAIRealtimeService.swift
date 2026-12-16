@@ -31,6 +31,10 @@ protocol LiveVideoService: AnyObject {
     func reconnect() async throws
     func sendAudio(data: Data)
     func sendVideoFrame(imageData: Data)
+    /// Stop the model's current spoken reply so the wearer can talk.
+    func interruptOutput() async
+    /// Put one still into the live conversation and ask the model to respond about it.
+    func sendConversationImage(_ imageData: Data, prompt: String)
 }
 
 /// OpenAI Realtime WebSocket Service
@@ -240,7 +244,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     private func buildSystemPrompt() -> String {
         var prompt = """
-        You are a helpful AI assistant integrated with smart glasses. You can see what the user sees through their glasses camera.
+        You are a helpful voice assistant on smart glasses. You hear the wearer through the phone's Bluetooth link to the glasses. You do not watch a continuous camera.
+
+        A photo appears in the conversation only when the wearer asks you to look, or holds the glasses button. Describe a photo only when one was actually sent. If they ask what you see and no photo has arrived yet, say you are taking a photo.
 
         Keep responses concise and conversational - the user is wearing glasses and expects quick, natural interactions.
 
@@ -275,6 +281,34 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     }
 
     // MARK: - Send Video
+
+    func interruptOutput() async {
+        isModelSpeaking = false
+        isProcessing = false
+        let message: [String: Any] = ["type": "response.cancel"]
+        try? await sendJSON(message)
+    }
+
+    func sendConversationImage(_ imageData: Data, prompt: String) {
+        guard connectionState.isUsable else { return }
+        let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
+        let item: [String: Any] = [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "user",
+                "content": [
+                    ["type": "input_text", "text": prompt],
+                    ["type": "input_image", "image_url": dataURL]
+                ]
+            ]
+        ]
+        let response: [String: Any] = ["type": "response.create"]
+        Task {
+            try? await sendJSON(item)
+            try? await sendJSON(response)
+        }
+    }
 
     func sendVideoFrame(imageData: Data) {
         guard connectionState.isUsable, !isModelSpeaking else { return }

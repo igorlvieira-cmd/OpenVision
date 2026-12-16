@@ -74,6 +74,7 @@ targets:
         products:
           - MWDATCore
           - MWDATCamera
+          - MWDATInputs
       # Acoustic voice-activity detection for end-of-turn (see SpeechActivityDetector).
       - package: FluidAudio
         products:
@@ -107,16 +108,21 @@ targets:
 
 packages:
   meta-wearables-dat-ios:
-    url: https://github.com/facebook/meta-wearables-dat-ios
+    # Canonical repo. github.com/facebook/meta-wearables-dat-ios 301s here; pin the
+    # destination so SPM does not depend on that redirect.
+    url: https://github.com/meta/meta-wearables-dat-ios
     # Pinned EXACTLY — this SDK rewrites its API most releases, so never float (`from:`).
     #
-    # 0.5.0 -> 0.9.0: device support gates on SDK version. "Blayzer Optics" glasses (issue #55)
-    # enumerate as 0 devices on 0.5.0, which predates that hardware; support for the newer
-    # frames landed in 0.6.0 (Ray-Ban Meta Optics) and 0.8.0 (Meta Glasses). 0.9.0 is the
-    # camera-consolidation API: DeviceSession.addCamera(config:) -> Camera -> camera.stream
-    # (StreamSession/addStream are gone). Requires iOS 17.2+.
-    # MUST be regression-tested on Gen 1/2 glasses (register + stream + HFP mic) before merge.
-    exactVersion: "0.9.0"
+    # 0.9.0 -> 1.1.1 (tag 1.1.1, release commit 09602d1, 2026-12-09). 1.0.0 added the
+    # experimental MWDATInputs module (capture button shortPress / hold / doublePress,
+    # delivered on a started DeviceSession with no camera stream) and Camera.photo
+    # (standalone stills; stop any Stream first). There is still no audio-only session:
+    # conversation audio stays on the iPhone Bluetooth HFP route.
+    # 1.1.0 renamed StreamError thermal/battery/power cases and made createSession throw
+    # DeviceSessionError.notRegistered. 1.1.1 itself only raises the camera-stream bitrate cap.
+    # Meta's samples require Xcode 26.4+ / Swift 6.3+; the shipped swiftinterface was emitted
+    # by Swift 6.4. Requires iOS 17.2+. The app target is iOS 18.
+    exactVersion: "1.1.1"
   # PrismML fork of mlx-swift, adding 1-bit quantized Metal kernels (upstream PR pending).
   # Needed to load Bonsai-8B (Qwen3-8B at 1-bit g128, 1.28 GB vs E2B's 3.6 GB). Declared at the
   # ROOT so every consumer (mlx-swift-lm + the three vendored packages) resolves the same identity.

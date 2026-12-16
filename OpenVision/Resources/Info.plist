@@ -112,6 +112,16 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>OpenVision connects to your Meta Ray-Ban glasses via Bluetooth to access the camera and microphone.</string>
 
+    <!-- Local network: DAT 1.1.1 uses these keys to allow a Wi-Fi camera still.
+         The Hotspot Configuration entitlement is intentionally not set; adding it
+         would change the App Store provisioning profile. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>OpenVision uses the local network to receive a photo from your glasses when you ask.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_bonjour._tcp</string>
+    </array>
+
     <key>NSBluetoothPeripheralUsageDescription</key>
     <string>OpenVision connects to your Meta Ray-Ban glasses via Bluetooth.</string>
 

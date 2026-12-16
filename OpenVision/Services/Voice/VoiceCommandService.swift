@@ -795,6 +795,11 @@ final class VoiceCommandService: ObservableObject {
         return ""
     }
 
+    /// Same path as hearing the wake word. Used by the glasses capture button's short press.
+    func simulateWakeWord() {
+        handleWakeWordDetected()
+    }
+
     /// Handle wake word detection
     private func handleWakeWordDetected() {
         print("[VoiceCommand] Wake word detected!")
