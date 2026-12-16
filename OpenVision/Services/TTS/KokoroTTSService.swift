@@ -140,7 +140,47 @@ final class KokoroTTSService: ObservableObject {
         }
     }
 
+    // MARK: - Bridge alerts
+
+    /// True while a bridge alert is speaking on this shared engine. Alerts can't own a
+    /// second Kokoro instance — each one loads its own ~600 MB model, a jetsam risk next
+    /// to the on-device LLM — so they hold this guard instead: while it's set, `stop()`
+    /// (called by every turn teardown via `NeuralSpeech.stopAll()`) leaves the alert's
+    /// utterance alone. Only the alert path's own `stopAlert()` — an explicit session
+    /// end — releases the guard and stops. Alerts only ever start in a quiet moment
+    /// (no reply speaking, recognizer barge-in paused), so swallowing a stop here can
+    /// only ever spare the alert itself, never a reply.
+    private(set) var alertSpeechInFlight = false
+    /// Bumped per alert utterance, so a replaced alert's drain watch can't release the
+    /// guard a newer alert is holding.
+    private var alertGeneration = 0
+
+    /// Speak a bridge alert and return only after playback has fully drained, so the
+    /// guard covers the audible tail too: `speak` returns once the last sentence is
+    /// queued, and a teardown landing while it plays out must not cut it.
+    func speakAlert(_ text: String, voice: String) async {
+        alertGeneration += 1
+        let generation = alertGeneration
+        alertSpeechInFlight = true
+        await speak(text, voice: voice)
+        while isSpeaking {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        if generation == alertGeneration { alertSpeechInFlight = false }
+    }
+
+    /// The alert path's own stop: releases the guard, then stops for real.
+    func stopAlert() {
+        alertGeneration += 1
+        alertSpeechInFlight = false
+        stop()
+    }
+
     func stop() {
+        // A bridge alert owns the engine right now (see `speakAlert`): turn teardowns
+        // stop every engine via `NeuralSpeech.stopAll()`, and an alert must survive
+        // them. The alert path stops itself via `stopAlert()`.
+        guard !alertSpeechInFlight else { return }
         isSpeaking = false          // breaks the per-sentence synthesis loop
         streaming = false
         streamStarted = false

@@ -75,8 +75,9 @@ final class VoiceAgentViewModel: ObservableObject {
     /// `stopSession(endingAlerts:)`).
     private var bridgeAlertsArmed = false
     /// Speech output dedicated to bridge alerts (see `BridgeAlertSpeaker` at the bottom of
-    /// this file): NOT one of the shared reply engines, so a turn teardown stopping those
-    /// engines (`ttsService.stop()` / `NeuralSpeech.stopAll()`) cannot cut an alert off
+    /// this file): it speaks with the wearer's configured engine + voice, but never through
+    /// the shared reply instances, so a turn teardown stopping those engines
+    /// (`ttsService.stop()` / `NeuralSpeech.stopAll()`) cannot cut an alert off
     /// mid-sentence, the way it did when alerts shared the reply path.
     private let bridgeAlertSpeaker = BridgeAlertSpeaker()
     /// Re-arms bridge alerts whenever the app returns to the foreground.
@@ -2151,7 +2152,7 @@ final class VoiceAgentViewModel: ObservableObject {
             guard quiet else { continue }
             speakBridgeAlert(alert.text)
             spokenBridgeAlertIDs.insert(alert.id)
-            // Bounded wait for the alert to play out on its dedicated synthesizer
+            // Bounded wait for the alert to play out on its dedicated output
             // (~12 chars/sec of speech, capped at 30s). The ack then fires detached
             // (see `acknowledgeBridgeAlert`), so it lands even if this poll task is
             // cancelled meanwhile: a stuck or cut engine must not wedge the queue, lose
@@ -2173,26 +2174,33 @@ final class VoiceAgentViewModel: ObservableObject {
         return !ttsService.isSpeaking && !NeuralSpeech.isAnySpeaking && !commandTurnActive
     }
 
-    /// Speak a bridge alert on the DEDICATED alert synthesizer (`BridgeAlertSpeaker`),
-    /// one utterance per sentence, so a multi-sentence alert is spoken in full. The reply
-    /// engines are deliberately NOT used: every session/turn teardown stops them
-    /// (`stopSession()` → `ttsService.stop()` / `NeuralSpeech.stopAll()`), and the
-    /// conversation-timeout teardown fires ~4s into any turn — sharing those engines is
-    /// what cut alerts off after the first sentence even after the polling itself was
-    /// decoupled from the turn. The dedicated synthesizer is stopped only by an explicit
-    /// disarm (see `disarmBridgeAlerts`).
+    /// Speak a bridge alert on the DEDICATED alert output (`BridgeAlertSpeaker`), which
+    /// uses the wearer's configured engine + voice but never the shared reply instances:
+    /// every session/turn teardown stops those (`stopSession()` → `ttsService.stop()` /
+    /// `NeuralSpeech.stopAll()`), and the conversation-timeout teardown fires ~4s into
+    /// any turn — sharing the reply instances is what cut alerts off after the first
+    /// sentence even after the polling itself was decoupled from the turn. The alert
+    /// output is stopped only by an explicit disarm (see `disarmBridgeAlerts`).
     private func speakBridgeAlert(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         // With no live voice session, nothing has configured the audio session yet, so
-        // the alert could play on the wrong route or nowhere. Configure the output route
-        // exactly like a session would: this only sets the AVAudioSession category and
-        // active state — it starts neither the recognizer nor the microphone.
-        if !isSessionActive { applyPreferredAudioRoute() }
-        bridgeAlertSpeaker.speak(clean, voice: TTSService.userVoice)
+        // the alert could play on the wrong route or nowhere — UNLESS the wake-word
+        // recognizer is listening: then the session is already configured and active,
+        // and reconfiguring it (setCategory + setActive under the recognizer's running
+        // AVAudioEngine) silently stops that engine. VoiceCommandService installs no
+        // configuration-change observer and a starved recognizer delivers neither a
+        // final result nor an error, so its restart path never fires — after the first
+        // proactive alert the wake word heard nothing until some other flow restarted
+        // listening. (The safe pattern for touching the route is
+        // `configureAudioForGlasses()`: stop listening, re-route, restart.) So: set the
+        // route up ourselves only when nothing is listening; alert speech plays on the
+        // recognizer's live session as-is, exactly like reply speech does in a session.
+        if !isSessionActive, !voiceCommandService.isListening { applyPreferredAudioRoute() }
+        bridgeAlertSpeaker.speak(clean)
     }
 
-    /// Wait for the dedicated alert synthesizer to go quiet, up to `timeout`. (The shared
+    /// Wait for the dedicated alert output to go quiet, up to `timeout`. (The shared
     /// `waitForSpeechToFinish` watches the reply engines; alert speech lives elsewhere.)
     private func waitForBridgeAlertSpeech(timeout: TimeInterval) async {
         // Give the synthesizer a moment to start, then wait for it to go quiet.
@@ -2847,21 +2855,54 @@ enum TextChunking {
 
 // MARK: - Bridge alert speech
 
-/// Speech output dedicated to bridge alerts, on its OWN `AVSpeechSynthesizer`.
+/// Speech output dedicated to bridge alerts, in the wearer's CONFIGURED voice.
 ///
-/// Why a separate synthesizer: every session/turn teardown stops the shared speech
-/// engines — `stopSession()` calls `ttsService.stop()` (the TTSService singleton's
-/// synthesizer) and `NeuralSpeech.stopAll()` (Kokoro + both cloud engines). The
-/// conversation-timeout teardown fires ~4s into a turn, so any alert spoken on a shared
-/// engine died with the turn, after about one sentence. This synthesizer is an instance
-/// owned by the view model and reached by NONE of those stop paths; the only stop it
-/// obeys is its own, called from `disarmBridgeAlerts()` on an explicit session end.
+/// Alerts speak with the same engine + voice selection as replies (Settings →
+/// `ttsEngine`: Apple / Kokoro / Grok / OpenAI, each with its chosen voice — the Grok
+/// voice registered with its key included), because an earlier version of this class
+/// spoke only through a bare `AVSpeechSynthesizer` and sounded robotic no matter what
+/// the wearer selected. But alerts never speak through the shared reply INSTANCES:
+/// every session/turn teardown stops those — `stopSession()` calls `ttsService.stop()`
+/// (the TTSService singleton) and `NeuralSpeech.stopAll()` (Kokoro + both cloud
+/// singletons) — and the conversation-timeout teardown fires ~4s into a turn, so an
+/// alert on a shared instance died with the turn, after about one sentence. Instead:
+///
+/// - Grok / OpenAI: `CloudTTSService` is a class, so the alert path owns a DEDICATED
+///   instance per provider. It reads the same provider configuration from Settings
+///   (credential + voice) as the reply singleton, but `NeuralSpeech.stopAll()` names
+///   only the singletons, so no teardown reaches it.
+/// - Kokoro: a second instance would load a second ~600 MB model (jetsam risk next to
+///   the on-device LLM), so alerts use the shared engine behind its alert guard —
+///   `KokoroTTSService.speakAlert` — which turn teardowns' `stop()` cannot cut; only
+///   `stopAlert()` (this class's `stop()`, from an explicit disarm) stops it.
+/// - Apple (the selection, or a neural engine selected but not ready — the same
+///   fallback rule `NeuralSpeech.active` applies to replies): this class's OWN
+///   `AVSpeechSynthesizer`, likewise unreachable by `ttsService.stop()`.
+///
+/// Alerts and replies never intentionally overlap (the poll waits for a quiet moment
+/// and barge-in is paused while an alert plays), so the two outputs sharing an audio
+/// session is not a contention problem in practice.
 @MainActor
 final class BridgeAlertSpeaker: NSObject {
+    /// Apple-voice output (the `.appleSystem` selection + the neural-not-ready fallback).
     private let synthesizer = AVSpeechSynthesizer()
 
-    /// Mirrors the synthesizer's speaking state for the poll loop's bounded wait.
-    var isSpeaking: Bool { synthesizer.isSpeaking }
+    /// Dedicated per-provider cloud engines (see the type note). Created lazily, then
+    /// kept: each owns its AVAudioEngine, and recreating one per alert would churn it.
+    private var grokEngine: CloudTTSService?
+    private var openAIEngine: CloudTTSService?
+
+    /// True from an alert's first sentence until its engine has fully drained.
+    private var cloudSpeaking = false
+    private var kokoroSpeaking = false
+    /// Bumped by every `speak`/`stop`, so a finished utterance's drain watcher can't
+    /// clear the speaking state of a NEWER utterance that replaced it.
+    private var speechGeneration = 0
+
+    /// Mirrors the alert output's speaking state for the poll loop's bounded wait.
+    var isSpeaking: Bool {
+        synthesizer.isSpeaking || cloudSpeaking || kokoroSpeaking
+    }
 
     /// Fired when alert speech starts/stops, so the view model can pause barge-in while
     /// an alert plays (the recognizer must not transcribe the alert's own audio).
@@ -2872,20 +2913,99 @@ final class BridgeAlertSpeaker: NSObject {
         synthesizer.delegate = self
     }
 
-    /// Speak the whole text, one utterance per sentence (the same chunking the reply
-    /// stream uses), replacing anything this speaker was still saying.
-    func speak(_ text: String, voice: AVSpeechSynthesisVoice?) {
-        synthesizer.stopSpeaking(at: .immediate)
+    /// Speak the whole text in the configured voice, replacing anything this speaker
+    /// was still saying. The engine is resolved from Settings at speak time, so
+    /// changing the voice/engine in Settings changes the next alert's voice too.
+    func speak(_ text: String) {
+        stop()
+        let settings = SettingsManager.shared.settings
+        switch settings.ttsEngine {
+        case .grok where CloudTTSService.grok.isReady:
+            speakCloud(text, engine: dedicatedCloudEngine(for: .grok))
+        case .openAI where CloudTTSService.openAI.isReady:
+            speakCloud(text, engine: dedicatedCloudEngine(for: .openAI))
+        case .kokoro where KokoroTTSService.shared.isModelReady:
+            speakKokoro(text, voice: settings.kokoroVoice)
+        default:
+            speakApple(text)
+        }
+    }
+
+    /// The alert-owned cloud engine for a provider, built on first use.
+    private func dedicatedCloudEngine(for kind: TTSEngineType) -> CloudTTSService {
+        switch kind {
+        case .grok:
+            if let grokEngine { return grokEngine }
+            let engine = CloudTTSService(provider: .grok)
+            grokEngine = engine
+            return engine
+        default:
+            if let openAIEngine { return openAIEngine }
+            let engine = CloudTTSService(provider: .openAI)
+            openAIEngine = engine
+            return engine
+        }
+    }
+
+    /// Speak on a dedicated cloud instance. `CloudTTSService.speak` returns once every
+    /// sentence is QUEUED, not played out, so a watcher tracks the engine until it
+    /// drains — `isSpeaking`/`onSpeakingChanged` must describe real playback, or the
+    /// poll loop would ack (and the recognizer unpause) over still-playing audio.
+    private func speakCloud(_ text: String, engine: CloudTTSService) {
+        speechGeneration += 1
+        let generation = speechGeneration
+        cloudSpeaking = true
+        onSpeakingChanged?(true)
+        Task { [weak self] in
+            await engine.speak(text)
+            while engine.isSpeaking {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard let self, generation == self.speechGeneration else { return }
+            self.cloudSpeaking = false
+            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        }
+    }
+
+    /// Speak on the shared Kokoro engine, behind its alert guard (see the type note).
+    private func speakKokoro(_ text: String, voice: String) {
+        speechGeneration += 1
+        let generation = speechGeneration
+        kokoroSpeaking = true
+        onSpeakingChanged?(true)
+        Task { [weak self] in
+            // speakAlert returns only after playback has drained (it holds the guard
+            // until then), so no drain watch is needed here.
+            await KokoroTTSService.shared.speakAlert(text, voice: voice)
+            guard let self, generation == self.speechGeneration else { return }
+            self.kokoroSpeaking = false
+            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        }
+    }
+
+    /// Speak in the wearer's Apple voice, one utterance per sentence (the same
+    /// chunking the reply stream uses).
+    private func speakApple(_ text: String) {
         for sentence in TextChunking.sentences(text) {
             let utterance = AVSpeechUtterance(string: sentence)
-            utterance.voice = voice
+            utterance.voice = TTSService.userVoice
             utterance.rate = AVSpeechUtteranceDefaultSpeechRate
             synthesizer.speak(utterance)
         }
     }
 
+    /// Stop every alert output. Called only from `disarmBridgeAlerts()` (an explicit
+    /// session end) and at the start of a new `speak` replacing the current alert.
     func stop() {
+        speechGeneration += 1
         synthesizer.stopSpeaking(at: .immediate)
+        grokEngine?.stop()
+        openAIEngine?.stop()
+        cloudSpeaking = false
+        if kokoroSpeaking {
+            kokoroSpeaking = false
+            KokoroTTSService.shared.stopAlert()
+        }
     }
 }
 
@@ -2896,13 +3016,13 @@ extension BridgeAlertSpeaker: AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.synthesizer.isSpeaking { self.onSpeakingChanged?(false) }
+            if !self.isSpeaking { self.onSpeakingChanged?(false) }
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.synthesizer.isSpeaking { self.onSpeakingChanged?(false) }
+            if !self.isSpeaking { self.onSpeakingChanged?(false) }
         }
     }
 }
