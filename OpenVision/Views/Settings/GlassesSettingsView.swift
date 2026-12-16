@@ -166,6 +166,9 @@ struct GlassesSettingsView: View {
                         Text(glassesManager.areButtonsActive ? "Active" : "Waiting")
                             .foregroundColor(glassesManager.areButtonsActive ? .green : .secondary)
                     }
+                    Text(glassesManager.inputDiagnostics)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 } header: {
                     Text("Camera Controls")
                 } footer: {

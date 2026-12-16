@@ -68,6 +68,15 @@ final class GlassesManager: ObservableObject {
     /// and they do not require `isStreaming`.
     @Published var areButtonsActive: Bool = false
 
+    /// On-screen DAT diagnosis. Not a Bluetooth link and not registration.
+    @Published private(set) var sessionStateText = "ausente"
+    @Published private(set) var inputsStateText = "ausente"
+    @Published private(set) var lastInputText = "nenhum"
+
+    var inputDiagnostics: String {
+        "sessão: \(sessionStateText) · inputs: \(inputsStateText) · último: \(lastInputText)"
+    }
+
     /// Last captured video frame
     @Published var lastFrame: UIImage?
 
@@ -97,6 +106,7 @@ final class GlassesManager: ObservableObject {
     private var registrationTask: Task<Void, Never>?
     private var devicesTask: Task<Void, Never>?
     private var sessionErrorTask: Task<Void, Never>?
+    private var sessionStateTask: Task<Void, Never>?
     private var inputsTask: Task<Void, Never>?
     private var inputsStateToken: (any AnyListenerToken)?
     private var inputsErrorToken: (any AnyListenerToken)?
@@ -431,6 +441,7 @@ final class GlassesManager: ObservableObject {
             // 1.1.0+ throws DeviceSessionError.notRegistered when the app is not registered.
             session = try wearables.createSession(deviceSelector: selector)
         } catch {
+            sessionStateText = "erro"
             errorMessage = "Couldn't open the glasses session: \(error.localizedDescription)"
             print("[GlassesManager] createSession failed: \(error)")
             return false
@@ -458,25 +469,33 @@ final class GlassesManager: ObservableObject {
             return false
         }
 
-        let started = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
+        let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            var resumed = false
+            sessionStateTask = Task { @MainActor [weak self] in
                 for await state in stateStream {
-                    print("[GlassesManager] Device session state: \(state)")
-                    if state == .started { return true }
-                    if state == .stopped { return false }
+                    let label = String(describing: state)
+                    print("[GlassesManager] Device session state: \(label)")
+                    self?.sessionStateText = label
+                    guard !resumed else { continue }
+                    if state == .started || state == .stopped {
+                        resumed = true
+                        continuation.resume(returning: state == .started)
+                    }
                 }
-                return false
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: false)
             }
-            group.addTask {
+            Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                return false
+                guard !resumed else { return }
+                resumed = true
+                self?.sessionStateText = "timeout"
+                continuation.resume(returning: false)
             }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
         }
         guard started, deviceSession === session else {
-            errorMessage = "Device session did not start (timeout)"
+            errorMessage = "Device session did not start (\(sessionStateText))"
             print("[GlassesManager] Device session failed to reach .started")
             dumpSDKLogs(since: 30)
             endControlSession()
@@ -493,11 +512,12 @@ final class GlassesManager: ObservableObject {
     private func attachInputs(on session: DeviceSession) {
         guard inputs == nil else { return }
         let configuration = InputsConfiguration(
-            sources: [.captureButton, .actionButton],
+            sources: [.captouch, .captureButton, .actionButton],
             consumeBack: false
         )
         do {
             guard let attached = try session.addInputs(configuration: configuration) else {
+                inputsStateText = "nil"
                 print("[GlassesManager] addInputs returned nil")
                 errorMessage = "Glasses buttons are unavailable"
                 return
@@ -505,13 +525,16 @@ final class GlassesManager: ObservableObject {
             inputs = attached
             inputsStateToken = attached.statePublisher.listen { [weak self] state in
                 Task { @MainActor in
-                    print("[GlassesManager] Inputs state: \(state)")
+                    let label = String(describing: state)
+                    print("[GlassesManager] Inputs state: \(label)")
+                    self?.inputsStateText = label
                     self?.areButtonsActive = (state == .active)
                 }
             }
             inputsErrorToken = attached.errorPublisher.listen { [weak self] error in
                 Task { @MainActor in
                     print("[GlassesManager] Inputs error: \(error)")
+                    self?.inputsStateText = "erro"
                     self?.areButtonsActive = false
                     self?.errorMessage = "Glasses buttons: \(error.localizedDescription)"
                 }
@@ -521,14 +544,17 @@ final class GlassesManager: ObservableObject {
                     await MainActor.run { self?.handleInput(event) }
                 }
             }
+            inputsStateText = "anexado"
             print("[GlassesManager] Inputs attached")
         } catch {
+            inputsStateText = "erro"
             print("[GlassesManager] addInputs failed: \(error)")
             errorMessage = "Glasses buttons: \(error.localizedDescription)"
         }
     }
 
     private func handleInput(_ event: InputEvent) {
+        lastInputText = String(describing: event)
         let gesture: GlassesButtonGesture?
         switch event {
         case .capture(let press, source: _, timestampMs: _):
@@ -608,6 +634,10 @@ final class GlassesManager: ObservableObject {
         inputsStateToken = nil
         inputsErrorToken = nil
         areButtonsActive = false
+        inputsStateText = "ausente"
+        sessionStateTask?.cancel()
+        sessionStateTask = nil
+        sessionStateText = "ausente"
         if inputs != nil {
             try? deviceSession?.removeInputs()
             inputs = nil
