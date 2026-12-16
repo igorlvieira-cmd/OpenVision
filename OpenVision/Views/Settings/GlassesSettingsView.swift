@@ -8,6 +8,8 @@ struct GlassesSettingsView: View {
     // MARK: - Environment
 
     @EnvironmentObject var glassesManager: GlassesManager
+    @ObservedObject private var voice = VoiceCommandService.shared
+    @ObservedObject private var metrics = MetricsCollector.shared
 
     // MARK: - State
 
@@ -19,6 +21,19 @@ struct GlassesSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Text(BuildStamp.label)
+                    .font(.caption)
+                Text(glassesManager.inputDiagnostics)
+                    .font(.caption2)
+                Text(voice.wakePulse)
+                    .font(.caption2)
+                Text(metrics.latencyLine)
+                    .font(.caption2)
+            } header: {
+                Text("Diagnóstico")
+            }
+
             // Registration Section
             Section {
                 if glassesManager.isRegistered {

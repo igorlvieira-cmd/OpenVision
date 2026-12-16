@@ -135,6 +135,7 @@
 		E93E2788532682366707A34D /* GlassesSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED25EC5E800C216965A50F8A /* GlassesSettingsView.swift */; };
 		E9628B20FB4654FBBFC61EF9 /* DocumentChunkingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39552315579536D518404FED /* DocumentChunkingTests.swift */; };
 		EF5319DFC76B8BD9A50EF195 /* OpenVisionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3FFDFCB5AA5A664CC70E183 /* OpenVisionApp.swift */; };
+		A1C2D3E4F5061728394A5B6C /* BuildStamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2D3E4F5061728394A5B6C7D /* BuildStamp.swift */; };
 		F08233D6C132FD88B2866800 /* Meeting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07651BBE1E07EE9AA55AA8E3 /* Meeting.swift */; };
 		F18F96305B3187336A672BAE /* DocumentChunking.swift in Sources */ = {isa = PBXBuildFile; fileRef = 856B3530E83149C3CA2D2246 /* DocumentChunking.swift */; };
 		F1D86E9A3AB2A994A205AB83 /* GeminiSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 773753CA73EBA9F8C78BD8E4 /* GeminiSettingsView.swift */; };
@@ -266,6 +267,7 @@
 		F66778899AABBCCDDEE00FF1 /* PushAndWakeKeepAliveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushAndWakeKeepAliveTests.swift; sourceTree = "<group>"; };
 		C2FFA22452C8901C2424D466 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 		C3FFDFCB5AA5A664CC70E183 /* OpenVisionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenVisionApp.swift; sourceTree = "<group>"; };
+		B2D3E4F5061728394A5B6C7D /* BuildStamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildStamp.swift; sourceTree = "<group>"; };
 		C42C04946FFC3B3A9DE78573 /* VoiceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSettingsView.swift; sourceTree = "<group>"; };
 		C458F3DAFB32E41F4FF12151 /* MeetingNotesController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingNotesController.swift; sourceTree = "<group>"; };
 		C539AB340611B1A6CCC50F17 /* OpenClawService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawService.swift; sourceTree = "<group>"; };
@@ -380,6 +382,7 @@
 				35DFB6AFBC95C8461F7FE361 /* Utilities */,
 				198BDC47F90490C1B36B7B72 /* Views */,
 				D1428DBC281E476E9331F9B4 /* OpenVision-Bridging-Header.h */,
+				B2D3E4F5061728394A5B6C7D /* BuildStamp.swift */,
 				8D8637C15D8F2B68599FA38D /* OpenVision.entitlements */,
 			);
 			path = OpenVision;
@@ -1038,6 +1041,7 @@
 				186FD72F369F1962B15EB858 /* OpenClawService.swift in Sources */,
 				758F66B632E8A1CBDBB40094 /* OpenClawSettingsView.swift in Sources */,
 				EF5319DFC76B8BD9A50EF195 /* OpenVisionApp.swift in Sources */,
+				A1C2D3E4F5061728394A5B6C /* BuildStamp.swift in Sources */,
 				5F9D55BB6AA2E4CF8AF85A49 /* PomodoroTool.swift in Sources */,
 				CB6636C853387785316153FD /* ReminderTool.swift in Sources */,
 				1D0AEF3C7A810FF410C8F2E5 /* SessionRecorder.swift in Sources */,

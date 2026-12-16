@@ -110,6 +110,15 @@ targets:
             exit 1
           fi
         basedOnDependencyAnalysis: false
+      - name: "Stamp git commit"
+        basedOnDependencyAnalysis: false
+        script: |
+          SHA=$(git -C "${SRCROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+          FILE="${SRCROOT}/OpenVision/BuildStamp.swift"
+          if [ -f "$FILE" ]; then
+            sed -i '' "s/static let commit = \".*\"/static let commit = \"${SHA}\"/" "$FILE"
+            echo "BuildStamp commit ${SHA}"
+          fi
 
 packages:
   meta-wearables-dat-ios:
