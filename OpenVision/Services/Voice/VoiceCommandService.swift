@@ -100,6 +100,14 @@ final class VoiceCommandService: ObservableObject {
 
     private var audioEngine: AVAudioEngine?
 
+    /// Observers that revive the recognizer when another audio engine
+    /// (cloud TTS playback) or a route change silently stops ours:
+    /// in that failure the recognition task never ends, so the usual
+    /// restart path never fires and the wake word stays deaf while
+    /// `isListening` still reads true.
+    private var engineConfigObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+
     /// Throttle for the wake-word auto-restart. On some audio routes (notably the glasses'
     /// Bluetooth HFP mic) the recognizer finalizes immediately, and restarting with no delay
     /// spins a tight infinite loop that freezes the app. We coalesce restarts to at most one
@@ -311,6 +319,46 @@ final class VoiceCommandService: ObservableObject {
         isListening = true
         state = isWakeWordEnabled ? .idle : .listening
         print("[VoiceCommand] Started listening - audio engine running")
+        installAudioRecoveryObservers()
+    }
+
+    /// Another AVAudioEngine starting on the shared session (the cloud
+    /// TTS player does this on its first clip) or an audio route change
+    /// can silently stop this engine. Watch for both and run the same
+    /// throttled restart used when the recognizer ends: it revives the
+    /// engine in place when it has stopped.
+    private func installAudioRecoveryObservers() {
+        removeAudioRecoveryObservers()
+        if let engine = audioEngine {
+            engineConfigObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine,
+                queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isListening else { return }
+                    print("[VoiceCommand] Engine configuration changed - checking listener")
+                    self.scheduleWakeWordRestart()
+                }
+            }
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil,
+            queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isListening else { return }
+                self.scheduleWakeWordRestart()
+            }
+        }
+    }
+
+    private func removeAudioRecoveryObservers() {
+        if let engineConfigObserver {
+            NotificationCenter.default.removeObserver(engineConfigObserver)
+            self.engineConfigObserver = nil
+        }
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
+            self.routeChangeObserver = nil
+        }
     }
 
     /// Prime the recognizer for the wake phrase and short-phrase detection. `contextualStrings`
@@ -365,6 +413,7 @@ final class VoiceCommandService: ObservableObject {
 
     /// Stop listening
     func stopListening() {
+        removeAudioRecoveryObservers()
         recognitionGeneration += 1   // orphan any in-flight callbacks from the dying task
         recognitionTask?.cancel()
         recognitionTask = nil
