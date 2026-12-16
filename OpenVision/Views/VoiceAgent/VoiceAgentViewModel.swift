@@ -86,6 +86,8 @@ final class VoiceAgentViewModel: ObservableObject {
     private let bridgeAlertSpeaker = BridgeAlertSpeaker()
     /// Re-arms bridge alerts whenever the app returns to the foreground.
     private var bridgeAlertsForegroundObserver: NSObjectProtocol?
+    /// Alerts waiting to be spoken. The one in `current` is never replaced by a newer arrival.
+    private var alertSpeechQueue = BridgeAlertSpeechQueue()
     private var backendTurnGeneration = 0
 
     /// Sentence-streaming TTS (Apple only): how many characters of the streamed reply have
@@ -1205,6 +1207,10 @@ final class VoiceAgentViewModel: ObservableObject {
     private func handleGlassesGesture(_ gesture: GlassesButtonGesture) {
         switch GlassesButtonRouter.action(for: gesture) {
         case .wake:
+            // A short press is the only gesture that cuts speech already in progress.
+            // A newly arrived bridge alert never does this.
+            bridgeAlertSpeaker.stop()
+            alertSpeechQueue.interrupt()
             if isContinuousConversation {
                 // Already listening through the realtime session. A short press cuts off
                 // the reply so the wearer can talk, the same way the wake word does.
@@ -2172,7 +2178,10 @@ final class VoiceAgentViewModel: ObservableObject {
         bridgeAlertsArmed = false
         stopBridgeAlertPolling()
         // An explicit end silences an alert mid-speech too ("stop" means stop).
+        // Drop the in-flight item so a re-arm doesn't treat it as still playing.
+        // It stays unacked and comes back from the server.
         bridgeAlertSpeaker.stop()
+        alertSpeechQueue.interrupt()
     }
 
     /// Fire a delivery ack on a task of its own. The poll task can be cancelled at any
@@ -2204,41 +2213,61 @@ final class VoiceAgentViewModel: ObservableObject {
         let baseURL = settings.openAIBaseURL
         let apiKey = settings.openAIAPIKey
         let alerts = await BridgeAlertsService.fetchPending(baseURL: baseURL, apiKey: apiKey)
-        for alert in alerts where !alert.text.isEmpty {
+        var incoming: [BridgeAlertSpeechItem] = []
+        for alert in alerts {
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
             if spokenBridgeAlertIDs.contains(alert.id) {
                 // Already spoken this session; only the ack can have failed — retry it.
                 acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
                 continue
             }
-            // Never talk over a reply or an in-flight turn: wait for a quiet moment, but
-            // BOUNDED — if none comes within ~10s, defer this alert to the next poll cycle
-            // (left unspoken and unacked, so it is retried) instead of blocking the queue.
+            let spoken = alert.spokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !spoken.isEmpty else { continue }
+            incoming.append(BridgeAlertSpeechItem(id: alert.id, spokenText: spoken))
+        }
+        // Enqueue the whole batch. This does not start a second alert over one that
+        // is already speaking, and it does not stop the current one.
+        _ = alertSpeechQueue.enqueue(incoming)
+        await drainAlertSpeechQueue(baseURL: baseURL, apiKey: apiKey)
+    }
+
+    /// Speak queued alerts one at a time. The next starts only after the current one
+    /// reports that playback actually finished. There is no duration cap. An alert is
+    /// acked only then. A short press (`stop`) ends the current item without an ack
+    /// and without starting whatever is still queued.
+    private func drainAlertSpeechQueue(baseURL: String, apiKey: String) async {
+        while bridgeAlertsArmed, !Task.isCancelled {
+            guard let item = alertSpeechQueue.current else { return }
             let quiet = await waitForQuietMoment(timeout: 10)
             guard bridgeAlertsArmed, !Task.isCancelled else { return }
-            guard quiet else { continue }
-            speakBridgeAlert(alert.text)
-            spokenBridgeAlertIDs.insert(alert.id)
-            // Bounded wait for the alert to play out on its dedicated output
-            // (~12 chars/sec of speech, capped at 30s). The ack then fires detached
-            // (see `acknowledgeBridgeAlert`), so it lands even if this poll task is
-            // cancelled meanwhile: a stuck or cut engine must not wedge the queue, lose
-            // the ack, or make the same alert repeat on every cycle.
-            let speechBudget = min(30, max(6, Double(alert.text.count) / 12))
-            await waitForBridgeAlertSpeech(timeout: speechBudget)
-            acknowledgeBridgeAlert(id: alert.id, baseURL: baseURL, apiKey: apiKey)
+            guard quiet else { return }
+            guard alertSpeechQueue.current?.id == item.id else { return }
+            let finished = await speakBridgeAlert(item.spokenText)
+            guard bridgeAlertsArmed, !Task.isCancelled else { return }
+            if !finished {
+                alertSpeechQueue.interrupt()
+                return
+            }
+            spokenBridgeAlertIDs.insert(item.id)
+            acknowledgeBridgeAlert(id: item.id, baseURL: baseURL, apiKey: apiKey)
+            _ = alertSpeechQueue.finishedCurrent()
         }
     }
 
-    /// Wait until no speech is playing and no command turn is in flight, up to `timeout`.
-    /// Returns false on timeout so the caller can defer instead of talking over a reply.
+    /// Wait until no speech is playing — including a bridge alert — and no command
+    /// turn is in flight, up to `timeout`. Returns false on timeout so the caller can
+    /// defer instead of talking over a reply or an alert already in progress.
     private func waitForQuietMoment(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !ttsService.isSpeaking, !NeuralSpeech.isAnySpeaking, !commandTurnActive { return true }
+            if !isSpeechBusy { return true }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        return !ttsService.isSpeaking && !NeuralSpeech.isAnySpeaking && !commandTurnActive
+        return !isSpeechBusy
+    }
+
+    private var isSpeechBusy: Bool {
+        ttsService.isSpeaking || NeuralSpeech.isAnySpeaking || commandTurnActive || bridgeAlertSpeaker.isSpeaking
     }
 
     /// Speak a bridge alert on the DEDICATED alert output (`BridgeAlertSpeaker`), which
@@ -2246,11 +2275,12 @@ final class VoiceAgentViewModel: ObservableObject {
     /// every session/turn teardown stops those (`stopSession()` → `ttsService.stop()` /
     /// `NeuralSpeech.stopAll()`), and the conversation-timeout teardown fires ~4s into
     /// any turn — sharing the reply instances is what cut alerts off after the first
-    /// sentence even after the polling itself was decoupled from the turn. The alert
-    /// output is stopped only by an explicit disarm (see `disarmBridgeAlerts`).
-    private func speakBridgeAlert(_ text: String) {
+    /// sentence even after the polling itself was decoupled from the turn. Returns
+    /// true only when this text finished playing. A newer alert does not stop it;
+    /// the glasses short press and an explicit disarm do.
+    private func speakBridgeAlert(_ text: String) async -> Bool {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
+        guard !clean.isEmpty else { return true }
         // With no live voice session, nothing has configured the audio session yet, so
         // the alert could play on the wrong route or nowhere — UNLESS the wake-word
         // recognizer is listening: then the session is already configured and active,
@@ -2264,18 +2294,7 @@ final class VoiceAgentViewModel: ObservableObject {
         // route up ourselves only when nothing is listening; alert speech plays on the
         // recognizer's live session as-is, exactly like reply speech does in a session.
         if !isSessionActive, !voiceCommandService.isListening { applyPreferredAudioRoute() }
-        bridgeAlertSpeaker.speak(clean)
-    }
-
-    /// Wait for the dedicated alert output to go quiet, up to `timeout`. (The shared
-    /// `waitForSpeechToFinish` watches the reply engines; alert speech lives elsewhere.)
-    private func waitForBridgeAlertSpeech(timeout: TimeInterval) async {
-        // Give the synthesizer a moment to start, then wait for it to go quiet.
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline, bridgeAlertSpeaker.isSpeaking {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-        }
+        return await bridgeAlertSpeaker.speakToEnd(clean)
     }
 
     // MARK: - Face recognition
@@ -2853,9 +2872,10 @@ final class BridgeAlertSpeaker: NSObject {
     /// clear the speaking state of a NEWER utterance that replaced it.
     private var speechGeneration = 0
 
-    /// Mirrors the alert output's speaking state for the poll loop's bounded wait.
+    /// Mirrors the alert output's speaking state. The poll waits on `speakToEnd`,
+    /// not on this flag going false between sentences.
     var isSpeaking: Bool {
-        synthesizer.isSpeaking || cloudSpeaking || kokoroSpeaking
+        synthesizer.isSpeaking || cloudSpeaking || kokoroSpeaking || appleUtterancesRemaining > 0
     }
 
     /// Fired when alert speech starts/stops, so the view model can pause barge-in while
@@ -2867,21 +2887,30 @@ final class BridgeAlertSpeaker: NSObject {
         synthesizer.delegate = self
     }
 
-    /// Speak the whole text in the configured voice, replacing anything this speaker
-    /// was still saying. The engine is resolved from Settings at speak time, so
-    /// changing the voice/engine in Settings changes the next alert's voice too.
-    func speak(_ text: String) {
-        stop()
+    /// Apple utterances still queued. `isSpeaking` on the synthesizer can drop between
+    /// sentences; this count is what `didFinish` drains, and it hits zero only when the
+    /// whole text has finished or been cancelled.
+    private var appleUtterancesRemaining = 0
+    private var appleCancelled = false
+    private var appleContinuation: CheckedContinuation<Bool, Never>?
+
+    /// Speak the whole text in the configured voice. Does not stop speech already in
+    /// progress — callers must not overlap (the alert queue speaks one item at a time).
+    /// Returns true only when playback of this text finished. Returns false if `stop()`
+    /// cut it (glasses short press, or an explicit disarm). No time limit.
+    func speakToEnd(_ text: String) async -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return true }
         let settings = SettingsManager.shared.settings
         switch settings.ttsEngine {
         case .grok where CloudTTSService.grok.isReady:
-            speakCloud(text, engine: dedicatedCloudEngine(for: .grok))
+            return await speakCloudToEnd(clean, engine: dedicatedCloudEngine(for: .grok))
         case .openAI where CloudTTSService.openAI.isReady:
-            speakCloud(text, engine: dedicatedCloudEngine(for: .openAI))
+            return await speakCloudToEnd(clean, engine: dedicatedCloudEngine(for: .openAI))
         case .kokoro where KokoroTTSService.shared.isModelReady:
-            speakKokoro(text, voice: settings.kokoroVoice)
+            return await speakKokoroToEnd(clean, voice: settings.kokoroVoice)
         default:
-            speakApple(text)
+            return await speakAppleToEnd(clean)
         }
     }
 
@@ -2901,58 +2930,81 @@ final class BridgeAlertSpeaker: NSObject {
         }
     }
 
-    /// Speak on a dedicated cloud instance. `CloudTTSService.speak` returns once every
-    /// sentence is QUEUED, not played out, so a watcher tracks the engine until it
-    /// drains — `isSpeaking`/`onSpeakingChanged` must describe real playback, or the
-    /// poll loop would ack (and the recognizer unpause) over still-playing audio.
-    private func speakCloud(_ text: String, engine: CloudTTSService) {
+    /// Speak on a dedicated cloud instance. `CloudTTSService.speak` returns once the
+    /// audio is QUEUED, so this waits until that engine has fully drained, or until
+    /// `stop()` bumps `speechGeneration`.
+    private func speakCloudToEnd(_ text: String, engine: CloudTTSService) async -> Bool {
         speechGeneration += 1
         let generation = speechGeneration
         cloudSpeaking = true
         onSpeakingChanged?(true)
-        Task { [weak self] in
-            await engine.speak(text)
-            while engine.isSpeaking {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-            }
-            guard let self, generation == self.speechGeneration else { return }
-            self.cloudSpeaking = false
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        await engine.speak(text)
+        while engine.isSpeaking {
+            if generation != speechGeneration { break }
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
+        let finished = generation == speechGeneration && !engine.isSpeaking
+        if finished { cloudSpeaking = false }
+        if !isSpeaking { onSpeakingChanged?(false) }
+        return finished
     }
 
     /// Speak on the shared Kokoro engine, behind its alert guard (see the type note).
-    private func speakKokoro(_ text: String, voice: String) {
+    /// `speakAlert` returns only after playback has drained, or after `stopAlert()`.
+    private func speakKokoroToEnd(_ text: String, voice: String) async -> Bool {
         speechGeneration += 1
         let generation = speechGeneration
         kokoroSpeaking = true
         onSpeakingChanged?(true)
-        Task { [weak self] in
-            // speakAlert returns only after playback has drained (it holds the guard
-            // until then), so no drain watch is needed here.
-            await KokoroTTSService.shared.speakAlert(text, voice: voice)
-            guard let self, generation == self.speechGeneration else { return }
-            self.kokoroSpeaking = false
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+        await KokoroTTSService.shared.speakAlert(text, voice: voice)
+        let finished = generation == speechGeneration
+        if finished { kokoroSpeaking = false }
+        if !isSpeaking { onSpeakingChanged?(false) }
+        return finished
+    }
+
+    /// Speak in the wearer's Apple voice, one utterance per sentence. Completes from
+    /// `didFinish` when every sentence has ended, or from `didCancel` / `stop()`.
+    private func speakAppleToEnd(_ text: String) async -> Bool {
+        let sentences = TextChunking.sentences(text)
+        guard !sentences.isEmpty else { return true }
+        return await withCheckedContinuation { continuation in
+            appleContinuation = continuation
+            appleCancelled = false
+            appleUtterancesRemaining = sentences.count
+            onSpeakingChanged?(true)
+            for sentence in sentences {
+                let utterance = AVSpeechUtterance(string: sentence)
+                utterance.voice = TTSService.userVoice
+                utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+                synthesizer.speak(utterance)
+            }
         }
     }
 
-    /// Speak in the wearer's Apple voice, one utterance per sentence (the same
-    /// chunking the reply stream uses).
-    private func speakApple(_ text: String) {
-        for sentence in TextChunking.sentences(text) {
-            let utterance = AVSpeechUtterance(string: sentence)
-            utterance.voice = TTSService.userVoice
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-            synthesizer.speak(utterance)
-        }
+    /// Resume the in-flight Apple speak exactly once.
+    private func finishApple(success: Bool) {
+        guard let continuation = appleContinuation else { return }
+        appleContinuation = nil
+        appleUtterancesRemaining = 0
+        continuation.resume(returning: success && !appleCancelled)
+        if !isSpeaking { onSpeakingChanged?(false) }
     }
 
-    /// Stop every alert output. Called only from `disarmBridgeAlerts()` (an explicit
-    /// session end) and at the start of a new `speak` replacing the current alert.
+    private func noteAppleUtteranceEnded(finished: Bool) {
+        if !finished { appleCancelled = true }
+        appleUtterancesRemaining = max(0, appleUtterancesRemaining - 1)
+        guard appleUtterancesRemaining == 0 else { return }
+        finishApple(success: finished && !appleCancelled)
+    }
+
+    /// Stop every alert output. Called from `disarmBridgeAlerts()` (an explicit
+    /// session end) and from the glasses short press. A new alert does not call this.
     func stop() {
         speechGeneration += 1
+        appleCancelled = true
         synthesizer.stopSpeaking(at: .immediate)
+        finishApple(success: false)
         grokEngine?.stop()
         openAIEngine?.stop()
         cloudSpeaking = false
@@ -2960,6 +3012,7 @@ final class BridgeAlertSpeaker: NSObject {
             kokoroSpeaking = false
             KokoroTTSService.shared.stopAlert()
         }
+        if !isSpeaking { onSpeakingChanged?(false) }
     }
 }
 
@@ -2970,13 +3023,13 @@ extension BridgeAlertSpeaker: AVSpeechSynthesizerDelegate {
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+            self.noteAppleUtteranceEnded(finished: true)
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.isSpeaking { self.onSpeakingChanged?(false) }
+            self.noteAppleUtteranceEnded(finished: false)
         }
     }
 }
