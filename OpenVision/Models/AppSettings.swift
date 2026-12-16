@@ -271,6 +271,10 @@ struct AppSettings: Codable, Equatable {
     /// Whether wake word detection is enabled (OpenClaw mode only)
     var wakeWordEnabled: Bool = true
 
+    /// Keep the wake-word microphone session alive while the app is in the background.
+    /// Does not play silent audio. Default on so "hey Muse" still works after the phone locks.
+    var keepWakeWordInBackground: Bool = true
+
     /// Play activation chime on wake word detection
     var playActivationSound: Bool = true
 

@@ -2,10 +2,59 @@
 // App entry point with URL scheme handling for Meta AI registration
 
 import SwiftUI
+import UIKit
 import MWDATCore
+
+final class OpenVisionAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Task { @MainActor in PushRegistration.shared.registerOnLaunch() }
+        return true
+    }
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let token = deviceToken
+        Task { @MainActor in PushRegistration.shared.didRegister(deviceToken: token) }
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        let message = error.localizedDescription
+        Task { @MainActor in
+            print("[Push] registro APNs falhou: \(message)")
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard BridgePushPayload.alertID(in: userInfo) != nil || BridgePushPayload.isContentAvailable(userInfo) else {
+            completionHandler(.noData)
+            return
+        }
+        let background = application.applicationState != .active
+        Task { @MainActor in
+            let fetched: Bool
+            if let consumer = VoiceAgentViewModel.pushConsumer {
+                if background {
+                    fetched = await consumer.deliverPushInBackground()
+                } else {
+                    await consumer.deliverPushInForeground()
+                    fetched = true
+                }
+            } else {
+                VoiceAgentViewModel.pendingPushDelivery = true
+                fetched = false
+            }
+            completionHandler(fetched ? .newData : .noData)
+        }
+    }
+}
 
 @main
 struct OpenVisionApp: App {
+    @UIApplicationDelegateAdaptor(OpenVisionAppDelegate.self) private var appDelegate
     // MARK: - State Objects
 
     @StateObject private var settingsManager = SettingsManager.shared

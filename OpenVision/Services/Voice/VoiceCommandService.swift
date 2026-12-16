@@ -4,6 +4,7 @@
 import Foundation
 import Speech
 import AVFoundation
+import UIKit
 
 /// Voice command service with wake word detection
 ///
@@ -106,7 +107,6 @@ final class VoiceCommandService: ObservableObject {
     /// restart path never fires and the wake word stays deaf while
     /// `isListening` still reads true.
     private var engineConfigObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
 
     /// Throttle for the wake-word auto-restart. On some audio routes (notably the glasses'
     /// Bluetooth HFP mic) the recognizer finalizes immediately, and restarting with no delay
@@ -145,6 +145,7 @@ final class VoiceCommandService: ObservableObject {
     private init() {
         setupActivationSound()
         setupSpeechDetector()
+        installLifetimeAudioObservers()
     }
 
     /// Wire VAD events and load the model. The model load is async and may fail (no assets, older
@@ -322,11 +323,89 @@ final class VoiceCommandService: ObservableObject {
         installAudioRecoveryObservers()
     }
 
-    /// Another AVAudioEngine starting on the shared session (the cloud
-    /// TTS player does this on its first clip) or an audio route change
-    /// can silently stop this engine. Watch for both and run the same
-    /// throttled restart used when the recognizer ends: it revives the
-    /// engine in place when it has stopped.
+    /// Interruptions, Bluetooth route changes, a media-server reset, and returning
+    /// from background. Installed for the life of the process so a dead engine can
+    /// be brought back even after `stopListening` removed the per-engine observer.
+    /// Does not play silent audio. Background recovery honors
+    /// `keepWakeWordInBackground`.
+    private func installLifetimeAudioObservers() {
+        let center = NotificationCenter.default
+        lifetimeObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
+                Task { @MainActor in self?.handleInterruption(note) }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                Task { @MainActor in self?.handleRouteChange(note) }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.reactivateWakeWord(reason: "media services reset", rebuildEngine: true)
+                }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.reactivateWakeWord(reason: "volta do fundo", rebuildEngine: false)
+                }
+            }
+        ]
+    }
+
+    private var lifetimeObservers: [NSObjectProtocol] = []
+
+    private func handleInterruption(_ note: Notification) {
+        let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+        if type == .began {
+            print("[WakeWord] interrupção começou")
+            return
+        }
+        reactivateWakeWord(reason: "interrupção encerrada", rebuildEngine: false)
+    }
+
+    private func handleRouteChange(_ note: Notification) {
+        let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+        // setCategory during our own reactivation posts categoryChange, and starting
+        // the engine posts routeConfigurationChange. Ignoring both stops a restart loop.
+        // Device changes (Bluetooth HFP connect/disconnect) still restart the mic.
+        if reason == .categoryChange || reason == .routeConfigurationChange { return }
+        reactivateWakeWord(reason: "rota Bluetooth", rebuildEngine: false)
+    }
+
+    /// Bring the wake-word mic back. Counts and logs each attempt that is not throttled.
+    func reactivateWakeWord(reason: String, rebuildEngine: Bool) {
+        let background = UIApplication.shared.applicationState != .active
+        if background && !SettingsManager.shared.settings.keepWakeWordInBackground {
+            print("[WakeWord] sem reativação (\(reason)) — hey Muse no fundo desligado")
+            return
+        }
+        guard SettingsManager.shared.settings.wakeWordEnabled, !isSuspended else { return }
+        guard Date().timeIntervalSince(lastRecognizerRestart) >= minRestartInterval else { return }
+        lastRecognizerRestart = Date()
+        WakeWordReactivationLog.shared.record(reason)
+        restorePreferredAudioRoute()
+        if rebuildEngine {
+            if isListening { stopListening() }
+            try? startListening()
+            return
+        }
+        if isListening {
+            restartRecognition()
+        } else {
+            try? startListening()
+        }
+    }
+
+    private func restorePreferredAudioRoute() {
+        let settings = SettingsManager.shared.settings
+        if settings.preferGlassesMic, GlassesManager.shared.isRegistered,
+           !GlassesManager.shared.isStreaming,
+           (try? AudioSessionManager.shared.configureForGlasses()) == true {
+            return
+        }
+        try? AudioSessionManager.shared.configureForPhone()
+    }
+
     private func installAudioRecoveryObservers() {
         removeAudioRecoveryObservers()
         if let engine = audioEngine {
@@ -340,24 +419,12 @@ final class VoiceCommandService: ObservableObject {
                 }
             }
         }
-        routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification, object: nil,
-            queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isListening else { return }
-                self.scheduleWakeWordRestart()
-            }
-        }
     }
 
     private func removeAudioRecoveryObservers() {
         if let engineConfigObserver {
             NotificationCenter.default.removeObserver(engineConfigObserver)
             self.engineConfigObserver = nil
-        }
-        if let routeChangeObserver {
-            NotificationCenter.default.removeObserver(routeChangeObserver)
-            self.routeChangeObserver = nil
         }
     }
 

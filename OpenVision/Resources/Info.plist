@@ -83,6 +83,7 @@
     <array>
         <string>audio</string>
         <string>fetch</string>
+        <string>remote-notification</string>
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
         <string>external-accessory</string>
@@ -154,6 +155,10 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+
+    <!-- Matches the aps-environment entitlement: development -> sandbox, production -> production. -->
+    <key>APSAmbiente</key>
+    <string>$(APS_ENVIRONMENT)</string>
 
     <!-- Wearables Device Access Toolkit configuration -->
     <key>MWDAT</key>

@@ -21,14 +21,19 @@ settings:
     META_APP_ID: ${META_APP_ID}
     CLIENT_TOKEN: ${CLIENT_TOKEN}
     APP_LINK_URL_SCHEME: ${APP_LINK_URL_SCHEME}
+    # Push. Release/TestFlight profiles are production. A development profile must
+    # set APS_ENVIRONMENT=development or the signed entitlement will not match.
+    APS_ENVIRONMENT: production
 
 configs:
   Debug:
     settings:
       DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      APS_ENVIRONMENT: development
   Release:
     settings:
       DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      APS_ENVIRONMENT: production
 
 configFiles:
   Debug: Config.xcconfig

@@ -29,6 +29,14 @@
 #    APP_STORE_CONNECT_* + arquivo .p8 gravado em passo próprio) e a CLI
 #    xcode-project aplica os perfis ao projeto e gera o IPA.
 #
+#    Push Notifications: o App ID precisa ter Push ligado ANTES deste
+#    fetch, senão o perfil gerado não contém aps-environment e o archive
+#    falha. O entitlement do app é $(APS_ENVIRONMENT): production no
+#    Release (TestFlight / App Store) e development no Debug. A Auth Key
+#    APNs (.p8) NÃO entra neste workflow nem no repositório — fica no
+#    servidor da ponte, que envia os pushes. Não confundir com o .p8 da
+#    App Store Connect usado só para assinar o IPA.
+#
 # Pin de Xcode 26.6: mesmo pin do ci.yml do repositório (o mlx-swift-lm é
 # sensível à versão do SDK). Não trocar sem testar.
 # =============================================================================

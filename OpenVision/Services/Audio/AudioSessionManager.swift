@@ -181,6 +181,12 @@ final class AudioSessionManager {
         return nil
     }
 
+    /// True when this process already has a play-and-record session with an input.
+    /// Background alert speech uses it; we do not start a silent player to fake it.
+    var canSpeakInBackground: Bool {
+        audioSession.category == .playAndRecord && !audioSession.currentRoute.inputs.isEmpty
+    }
+
     /// Check if Bluetooth HFP is currently active
     var isBluetoothHFPActive: Bool {
         let inputs = audioSession.currentRoute.inputs

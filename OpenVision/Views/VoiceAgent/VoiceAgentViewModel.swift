@@ -157,6 +157,7 @@ final class VoiceAgentViewModel: ObservableObject {
     // MARK: - View lifecycle
 
     func onAppear() {
+        Self.pushConsumer = self
         setupVoiceCommandService()
         setupGlassesCallbacks()
         setupMeetingNotesCallbacks()
@@ -173,6 +174,10 @@ final class VoiceAgentViewModel: ObservableObject {
         // and speaking works without a session (see `speakBridgeAlert`).
         armBridgeAlerts()
         registerBridgeAlertsForegroundObserver()
+        if Self.pendingPushDelivery {
+            Self.pendingPushDelivery = false
+            Task { await self.deliverPushFromTap() }
+        }
     }
 
     /// Arm bridge alerts again each time the app comes back to the foreground (the main
@@ -2208,7 +2213,55 @@ final class VoiceAgentViewModel: ObservableObject {
         bridgeAlertsTask = nil
     }
 
+    /// The live voice screen, so a push can reach the same speech queue.
+    @MainActor static weak var pushConsumer: VoiceAgentViewModel?
+    /// A push arrived before the voice screen existed (cold start). Spoken on the next onAppear.
+    @MainActor static var pendingPushDelivery = false
+
+    /// Foreground push: no banner. Pull /alerts and let the queue speak once.
+    func deliverPushInForeground() async {
+        guard settingsManager.settings.isOpenAIAPIAvailable else { return }
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return
+        }
+        await pollBridgeAlertsOnce()
+    }
+
+    /// Background content-available. Fetch inside the system window. Speak only when
+    /// the wake-word audio session is already up; otherwise the banner is the delivery.
+    func deliverPushInBackground() async -> Bool {
+        let settings = settingsManager.settings
+        guard settings.isOpenAIAPIAvailable else { return false }
+        if !AudioSessionManager.shared.canSpeakInBackground {
+            _ = await BridgeAlertsService.fetchPending(baseURL: settings.openAIBaseURL, apiKey: settings.openAIAPIKey)
+            return true
+        }
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return true
+        }
+        await pollBridgeAlertsOnce()
+        return true
+    }
+
+    /// The wearer tapped the banner. The app is opening: bring the mic back and speak
+    /// whatever /alerts still has, which includes the full text for kind "answer".
+    func deliverPushFromTap() async {
+        voiceCommandService.reactivateWakeWord(reason: "toque na notificação", rebuildEngine: false)
+        if !bridgeAlertsArmed {
+            armBridgeAlerts()
+            return
+        }
+        await pollBridgeAlertsOnce()
+    }
+
+    private var alertPollInFlight = false
+
     private func pollBridgeAlertsOnce() async {
+        if alertPollInFlight { return }
+        alertPollInFlight = true
+        defer { alertPollInFlight = false }
         let settings = settingsManager.settings
         let baseURL = settings.openAIBaseURL
         let apiKey = settings.openAIAPIKey

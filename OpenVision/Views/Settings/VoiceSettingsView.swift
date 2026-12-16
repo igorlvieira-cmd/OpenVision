@@ -8,6 +8,7 @@ struct VoiceSettingsView: View {
     // MARK: - Environment
 
     @EnvironmentObject var settingsManager: SettingsManager
+    @ObservedObject private var wakeLog = WakeWordReactivationLog.shared
 
 
     // MARK: - Computed Properties
@@ -62,6 +63,17 @@ struct VoiceSettingsView: View {
                 }
 
                 if settingsManager.settings.wakeWordEnabled {
+                    Toggle(isOn: $settingsManager.settings.keepWakeWordInBackground) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Manter hey Muse no fundo")
+                            Text("O microfone continua ativo com o app fechado. Não toca áudio silencioso.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Text(wakeLog.debugLine)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Wake Phrase")
                             .font(.caption)

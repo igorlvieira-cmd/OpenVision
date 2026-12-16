@@ -18,6 +18,19 @@ final class NotificationForegroundPresenter: NSObject, UNUserNotificationCenterD
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        let userInfo = notification.request.content.userInfo
+        if BridgePushPayload.alertID(in: userInfo) != nil {
+            // Foreground bridge push: the speech queue talks. No second banner.
+            Task { @MainActor in
+                if let consumer = VoiceAgentViewModel.pushConsumer {
+                    await consumer.deliverPushInForeground()
+                } else {
+                    VoiceAgentViewModel.pendingPushDelivery = true
+                }
+            }
+            completionHandler([])
+            return
+        }
         // For our own timer/alarm/pomodoro alerts, also play an in-app chime — the notification's own
         // sound is suppressed while our audio session is active and doesn't sound in silent mode.
         let id = notification.request.identifier
@@ -25,5 +38,23 @@ final class NotificationForegroundPresenter: NSObject, UNUserNotificationCenterD
             Task { @MainActor in SoundService.shared.playAlert() }
         }
         completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let userInfo = response.notification.request.content.userInfo
+        guard BridgePushPayload.alertID(in: userInfo) != nil else {
+            completionHandler()
+            return
+        }
+        Task { @MainActor in
+            if let consumer = VoiceAgentViewModel.pushConsumer {
+                await consumer.deliverPushFromTap()
+            } else {
+                VoiceAgentViewModel.pendingPushDelivery = true
+            }
+            completionHandler()
+        }
     }
 }

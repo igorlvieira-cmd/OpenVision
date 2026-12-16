@@ -44,6 +44,7 @@ enum PainelPhase: Equatable {
 
 struct PainelView: View {
     @StateObject private var model = PainelModel()
+    @ObservedObject private var wakeLog = WakeWordReactivationLog.shared
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -67,6 +68,15 @@ struct PainelView: View {
             .background(Theme.bg)
             .navigationTitle("Painel")
             .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) {
+                Text(wakeLog.debugLine)
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(Theme.bg)
+            }
             .refreshable { await model.reload() }
         }
         .task {
