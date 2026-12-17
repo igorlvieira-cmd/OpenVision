@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Jarvis on the glasses** calls the factory panel for cards, laudos, queue, cost and fronts when that switch is on. It only says it delegated after `delegar_tarefa`. An audit of patient data may be delegated; the data itself is not spoken. A vague request gets a short question first. The clock is America/Bahia, and a sha or number from memory is read exactly.
+
 ### Added
 - **Jarvis** is the wake word (one word). `ei jarvis`, `hey jarvis` and `ok jarvis` also count. A lone "jarvis" wakes only at the start of an utterance, or after a short pause when the recognizer reports word timing. `Ok Vision` and `Hey Vision` still wake the app.
 - **Jarvis memory** (`JARVIS_MEMORIA`, off by default) reads `GET /v1/memoria` from the bridge at session start and can ask the bridge to keep a fact with `lembrar`. Sensitive items stay out of the prompt.
