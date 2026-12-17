@@ -78,9 +78,12 @@ export function interpretClientEvent(msg) {
       return { op: 'audio', pcm: Buffer.from(audio, 'base64') };
     }
     case 'conversation.item.create': {
-      const image = imageFromContent(msg.item?.content);
-      if (!image) return { op: 'ignore' };
-      return { op: 'image', ...image };
+      const content = Array.isArray(msg.item?.content) ? msg.item.content : [];
+      const image = imageFromContent(content);
+      if (image) return { op: 'image', ...image };
+      const text = textFromContent(content);
+      if (text) return { op: 'text', text };
+      return { op: 'ignore' };
     }
     case 'response.cancel':
       return { op: 'cancel' };

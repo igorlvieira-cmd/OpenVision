@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Jarvis sees the photo in the same turn.** A glasses photo that comes with a question is one Gemini turn: the JPEG and the text together. A live frame with no question still goes out as video and is kept for 10 seconds. A following `response.create`, or a question inside that window, sends that frame again with the text. An older frame is left out, so the model is not asked to describe a picture that is no longer in the turn.
+- **Jarvis on the glasses** calls the factory panel for cards, laudos, queue, cost and fronts when that switch is on. It only says it delegated after `delegar_tarefa`. An audit of patient data may be delegated; the data itself is not spoken. A vague request gets a short question first. The clock is America/Bahia, and a sha or number from memory is read exactly.
+
 ## [2.16.0] - 2026-12-17
 
 ### Added

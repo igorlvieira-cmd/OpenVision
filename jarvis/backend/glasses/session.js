@@ -15,6 +15,7 @@ import {
   sessionUpdatedEvent,
 } from './protocol.js';
 import {
+  afirmaDelegacao,
   cardFromToolArgs,
   composeInstructions,
   glassesTools,
@@ -23,6 +24,11 @@ import {
 } from './rules.js';
 
 const TERMINAL = new Set(['concluida', 'erro']);
+
+/** Janela em que um quadro ao vivo ainda entra no mesmo turno da pergunta. */
+export const QUADRO_RECENTE_MS = 10_000;
+
+const TEXTO_QUADRO = 'Descreva o que está na imagem, em português, bem curto.';
 
 export async function runCalendarTool(calendar, name, args = {}) {
   if (name === 'calendar_delete_event' && args.confirmed !== true) {
@@ -56,6 +62,7 @@ export function createGlassesRealtimeSession(options) {
     phoneTimeoutMs: options.phoneTimeoutMs ?? 20_000,
     resumo: '',
     memoriaTexto: '',
+    delegouDesdeFala: false,
     gemini: null,
     connects: 0,
     connecting: false,
@@ -67,6 +74,7 @@ export function createGlassesRealtimeSession(options) {
     tasks: new Map(),
     phoneWait: new Map(),
     promptedImage: false,
+    ultimoQuadro: null,
     userSpeech: new TranscriptBuffer(),
     jarvisSpeech: new TranscriptBuffer(),
     timer: null,
@@ -100,6 +108,8 @@ export function createGlassesRealtimeSession(options) {
             memoria: state.memoriaTexto,
             memoriaLigada: flags.memoria,
             tecnico: flags.tecnico === true && flags.bridge === true,
+            painel: flags.businessPanel === true,
+            agora: new Date(now()),
           }),
           outputAudioTranscription: {},
           inputAudioTranscription: {},
@@ -140,15 +150,31 @@ export function createGlassesRealtimeSession(options) {
     if (decision.reconnect) state.schedule(() => { connectGemini(); }, decision.delayMs);
   }
 
+  const AVISO_SEM_DELEGAR = 'Não enviei isso. Ainda não chamei ninguém.';
+
+  function registrarDelegacaoFalsa(texto) {
+    console.warn(`[jarvis] delegacao sem ferramenta: ${texto}`);
+    note('jarvis', AVISO_SEM_DELEGAR);
+    emit({ type: 'jarvis.falar', texto: AVISO_SEM_DELEGAR });
+  }
+
   async function onGemini(message) {
+    const calls = message?.toolCall?.functionCalls || [];
+    if (calls.some((call) => call?.name === 'delegar_tarefa')) state.delegouDesdeFala = true;
     const { events, speech } = geminiToClientEvents(message, {
       user: state.userSpeech,
       jarvis: state.jarvisSpeech,
     });
     for (const event of events) emit(event);
     if (speech.user) note('usuario', speech.user);
-    if (speech.jarvis) note('jarvis', speech.jarvis);
-    for (const call of message?.toolCall?.functionCalls || []) {
+    if (speech.jarvis) {
+      note('jarvis', speech.jarvis);
+      if (afirmaDelegacao(speech.jarvis)) {
+        if (!state.delegouDesdeFala) registrarDelegacaoFalsa(speech.jarvis);
+        state.delegouDesdeFala = false;
+      }
+    }
+    for (const call of calls) {
       await handleTool(call);
     }
   }
@@ -315,6 +341,28 @@ export function createGlassesRealtimeSession(options) {
     }
   }
 
+  function quadroRecente() {
+    const quadro = state.ultimoQuadro;
+    if (!quadro) return null;
+    if (now() - quadro.em > QUADRO_RECENTE_MS) return null;
+    return quadro;
+  }
+
+  function turnoUsuario(parts) {
+    return { turns: [{ role: 'user', parts }], turnComplete: true };
+  }
+
+  function enviarTurno(parts) {
+    state.gemini.sendClientContent?.(turnoUsuario(parts));
+  }
+
+  function partesComQuadro(data, texto) {
+    return [
+      { inlineData: { mimeType: 'image/jpeg', data } },
+      { text: texto },
+    ];
+  }
+
   return {
     get connects() { return state.connects; },
     get resumo() { return state.resumo; },
@@ -358,23 +406,28 @@ export function createGlassesRealtimeSession(options) {
         return;
       }
       if (op.op === 'image' && state.gemini) {
-        state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || 'image/jpeg', data: op.data } });
-        state.promptedImage = false;
         if (op.text) {
           state.promptedImage = true;
-          state.gemini.sendClientContent?.({
-            turns: [{ role: 'user', parts: [{ text: op.text }] }],
-            turnComplete: true,
-          });
+          enviarTurno(partesComQuadro(op.data, op.text));
+          return;
         }
+        state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || 'image/jpeg', data: op.data } });
+        state.promptedImage = false;
+        state.ultimoQuadro = { data: op.data, em: now() };
+        return;
+      }
+      if (op.op === 'text' && state.gemini && op.text) {
+        state.promptedImage = true;
+        const quadro = quadroRecente();
+        const parts = quadro ? partesComQuadro(quadro.data, op.text) : [{ text: op.text }];
+        enviarTurno(parts);
         return;
       }
       if (op.op === 'respond' && state.gemini && !state.promptedImage) {
+        const quadro = quadroRecente();
+        if (!quadro) return;
         state.promptedImage = true;
-        state.gemini.sendClientContent?.({
-          turns: [{ role: 'user', parts: [{ text: 'Descreva o que está na imagem, em português, bem curto.' }] }],
-          turnComplete: true,
-        });
+        enviarTurno(partesComQuadro(quadro.data, TEXTO_QUADRO));
         return;
       }
       if (op.op === 'cancel') {
