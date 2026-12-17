@@ -112,7 +112,7 @@ With **SmolVLM2** selected as your local model, **"Ok Vision, take a photo and t
 - Intent is parsed by the on-device model (agentic) — **any phrasing works**, and it only triggers for a person actually in view
 
 ### Smart Voice Control
-- Reliable wake word activation ("Ok Vision") for privacy — primed recognition + self-restart so it keeps listening (survives idle, replies, and glasses off/on)
+- Reliable wake word activation ("Jarvis") for privacy — primed recognition + self-restart so it keeps listening (survives idle, replies, and glasses off/on)
 - Barge-in support - interrupt AI anytime by saying "Ok Vision"
 - Conversation mode - follow-up questions without wake word
 - "Ok Vision stop" - stop AI mid-speech
@@ -394,7 +394,7 @@ Face recognition, web search, and conversation memory all run on the **on-device
 ### Voice Section
 | Setting | Description |
 |---------|-------------|
-| **Wake Word** | Activation phrase (default: "Ok Vision") |
+| **Wake Word** | Activation phrase (default: "Jarvis"; "Ok Vision" still works) |
 | **Wake Word Enabled** | Toggle wake word requirement |
 | **Activation Sound** | Play chime on wake word |
 | **Conversation Timeout** | Auto-end after silence (15s-2min) |

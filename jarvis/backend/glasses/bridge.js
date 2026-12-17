@@ -39,5 +39,7 @@ export function createBridgeClient({ baseUrl, token, fetchImpl = fetch } = {}) {
     task: (id) => call('GET', `/v1/tarefas/${encodeURIComponent(id)}`),
     feed: (texto) => call('POST', '/v1/feed', { texto: String(texto || '').slice(0, 240) }),
     aggregates: () => call('GET', '/v1/fabrica/agregados'),
+    memory: () => call('GET', '/v1/memoria'),
+    remember: (body) => call('POST', '/v1/memoria', body),
   };
 }

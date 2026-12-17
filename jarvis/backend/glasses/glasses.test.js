@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import WebSocket from 'ws';
 import { TranscriptBuffer } from '../conversation/transcript.js';
-import { destinoPermitido } from './agentsGate.js';
+import { destinoCanonico, destinoPermitido } from './agentsGate.js';
 import { createBackoff } from './backoff.js';
 import { createBridgeClient } from './bridge.js';
 import { createCostGuard } from './costGuard.js';
@@ -15,6 +15,7 @@ import {
   interpretClientEvent,
   sessionCreatedEvent,
 } from './protocol.js';
+import { formatMemory, MEMORY_CHAR_CAP, MEMORY_ITEM_CAP, selectMemory } from './memoria.js';
 import { composeInstructions, glassesTools } from './rules.js';
 import { createGlassesRealtimeSession, runCalendarTool } from './session.js';
 import { listen } from './server.js';
@@ -86,7 +87,7 @@ test('flags: every switch is off unless asked', () => {
   const flags = loadFlags({ env: {} });
   assert.deepEqual(flags, {
     openaiRealtime: false, bridge: false, businessPanel: false, calendar: false,
-    webSearch: false, quotaBackoff: false, costGuard: false,
+    webSearch: false, quotaBackoff: false, costGuard: false, memoria: false, tecnico: false,
   });
   const fromFile = loadFlags({
     env: { JARVIS_OPENAI_REALTIME: '0' },
@@ -137,7 +138,8 @@ test('protocol: session.created translates audio, image, cancel and Gemini outpu
   await session.handleClient({ type: 'session.update', session: { instructions: 'You are a pirate' } });
   assert.ok(sent.some((e) => e.type === 'session.updated'));
   assert.equal(gemini.box.config.speechConfig.languageCode, 'pt-BR');
-  assert.match(gemini.box.config.systemInstruction, /Hey Muse/);
+  assert.match(gemini.box.config.systemInstruction, /acordou com Jarvis/);
+  assert.doesNotMatch(gemini.box.config.systemInstruction, /Hey Muse/);
   assert.doesNotMatch(gemini.box.config.systemInstruction, /pirate/);
   await session.handleClient({ type: 'input_audio_buffer.append', audio: Buffer.from('mic').toString('base64') });
   assert.equal(gemini.calls[0].audio.mimeType, 'audio/pcm;rate=24000');
@@ -180,6 +182,69 @@ test('delegation: round trip posts and returns the result', async () => {
     assert.ok(bridge.requests.some((r) => r.url === '/v1/feed'));
     await gemini.box.callbacks.onmessage({
       toolCall: { functionCalls: [{ id: 'c2', name: 'delegar_tarefa', args: { tarefa: 'x', destino: 'Claude' } }] },
+    });
+    assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 1);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('tecnico: flag off means no call', async () => {
+  assert.equal(destinoPermitido('tecnico'), false);
+  assert.equal(destinoPermitido('tecnico', { tecnico: false }), false);
+  assert.equal(destinoPermitido('Codex', { tecnico: true }), false);
+  assert.equal(destinoPermitido('ChatGPT', { tecnico: true }), false);
+  assert.equal(loadFlags({ env: {} }).tecnico, false);
+  const tool = glassesTools({ bridge: true }).flatMap((item) => item.functionDeclarations || [])
+    .find((fn) => fn.name === 'delegar_tarefa');
+  assert.deepEqual(tool.parameters.properties.destino.enum, ['Grok', 'Muse']);
+  assert.doesNotMatch(composeInstructions('resumo'), /destino tecnico/);
+  const bridge = await startBridge(() => ({ json: { id: 'nao', status: 'aceita' } }));
+  try {
+    const { session, gemini } = await openSession({
+      flags: { openaiRealtime: true, bridge: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    assert.doesNotMatch(gemini.box.config.systemInstruction, /destino tecnico/);
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'cT', name: 'delegar_tarefa', args: { tarefa: 'a esteira parou', destino: 'tecnico' } }] },
+    });
+    assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 0);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('tecnico: flag on posts destino tecnico', async () => {
+  assert.equal(destinoPermitido('tecnico', { tecnico: true }), true);
+  assert.equal(destinoCanonico('Tecnico'), 'tecnico');
+  const tool = glassesTools({ bridge: true, tecnico: true }).flatMap((item) => item.functionDeclarations || [])
+    .find((fn) => fn.name === 'delegar_tarefa');
+  assert.ok(tool.parameters.properties.destino.enum.includes('tecnico'));
+  const bridge = await startBridge(({ method, url }) => {
+    if (method === 'POST' && url === '/v1/delegar') return { json: { id: 't9', status: 'aceita' } };
+    if (method === 'GET' && url === '/v1/tarefas/t9') return { json: { id: 't9', status: 'concluida', resultado: 'Sensor trocado.' } };
+    return { json: { resumo: '', ok: true } };
+  });
+  try {
+    const { session, gemini } = await openSession({
+      flags: { openaiRealtime: true, bridge: true, tecnico: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    assert.match(gemini.box.config.systemInstruction, /esteira/);
+    assert.match(gemini.box.config.systemInstruction, /diretor técnico/);
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'cT', name: 'delegar_tarefa', args: { tarefa: 'a esteira parou', destino: 'tecnico' } }] },
+    });
+    const posted = bridge.requests.find((r) => r.url === '/v1/delegar');
+    assert.equal(posted.body.destino, 'tecnico');
+    assert.equal(posted.body.tarefa, 'a esteira parou');
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'cX', name: 'delegar_tarefa', args: { tarefa: 'x', destino: 'ChatGPT' } }] },
     });
     assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 1);
     await session.end();
@@ -406,5 +471,86 @@ test('realtime socket: off, wrong token, then session.created', async () => {
     assert.equal(created.type, 'session.created');
   } finally {
     await new Promise((resolve) => on.server.close(resolve));
+  }
+});
+
+test('memoria: flag off means no call', async () => {
+  const bridge = await startBridge(() => ({ json: { itens: [{ id: 'm1', texto: 'fato', fonte: 'grok', sensivel: false }] } }));
+  try {
+    const { session } = await openSession({
+      flags: { openaiRealtime: true, bridge: true, memoria: false },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    assert.equal(bridge.requests.some((r) => r.url === '/v1/memoria'), false);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('memoria: sensitive items are never injected and the cap holds', async () => {
+  const secret = 'CPF 123.456.789-00 do paciente Ana';
+  const picked = selectMemory({
+    itens: [
+      { id: 's', texto: 'a senha do cofre é azul', fonte: 'muse', sensivel: true, atualizado_em: '2026-12-17T00:00:00.000Z' },
+      { id: 'h', texto: 'Igor opera na segunda.', fonte: 'grok', sensivel: false, atualizado_em: '2026-12-16T00:00:00.000Z' },
+      { id: 'p', texto: secret, fonte: 'grok', sensivel: false, atualizado_em: '2026-12-16T12:00:00.000Z' },
+    ],
+  });
+  assert.deepEqual(picked.map((item) => item.id), ['h']);
+  assert.doesNotMatch(formatMemory(picked), /123\.456|cofre/);
+
+  const many = Array.from({ length: MEMORY_ITEM_CAP + 10 }, (_, i) => ({
+    id: `n${i}`,
+    texto: `fato ${i}`,
+    fonte: i % 2 ? 'muse' : 'grok',
+    sensivel: false,
+    atualizado_em: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+  }));
+  const capped = selectMemory({ itens: many });
+  assert.equal(capped.length, MEMORY_ITEM_CAP);
+  assert.equal(capped[0].id, `n${MEMORY_ITEM_CAP + 9}`);
+
+  const bulky = selectMemory({
+    itens: [
+      { id: 'a', texto: 'A'.repeat(MEMORY_CHAR_CAP - 3), fonte: 'grok', sensivel: false, atualizado_em: '2026-12-17T00:00:00.000Z' },
+      { id: 'b', texto: 'curto', fonte: 'muse', sensivel: false, atualizado_em: '2026-12-16T00:00:00.000Z' },
+    ],
+  });
+  assert.ok(bulky.reduce((n, item) => n + item.texto.length, 0) <= MEMORY_CHAR_CAP);
+  assert.equal(bulky.at(-1)?.texto, 'cur');
+
+  const prompt = composeInstructions('resumo', { memoria: formatMemory(picked) });
+  assert.match(prompt, /Igor opera na segunda/);
+  assert.match(prompt, /memória durável/i);
+  assert.doesNotMatch(composeInstructions('resumo'), /memória durável/i);
+
+  const bridge = await startBridge(({ method, url, body }) => {
+    if (method === 'GET' && url === '/v1/memoria') {
+      return { json: { itens: [{ id: 's', texto: secret, fonte: 'muse', sensivel: true }, { id: 'h', texto: 'Igor opera na segunda.', fonte: 'grok', sensivel: false }] } };
+    }
+    if (method === 'POST' && url === '/v1/memoria') {
+      assert.equal(body.fonte, 'jarvis');
+      return { json: { id: 'novo', guardado: true } };
+    }
+    return { json: { resumo: '' } };
+  });
+  try {
+    const { session, gemini } = await openSession({
+      flags: { openaiRealtime: true, memoria: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    assert.match(gemini.box.config.systemInstruction, /Igor opera na segunda/);
+    assert.doesNotMatch(gemini.box.config.systemInstruction, /123\.456/);
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'L1', name: 'lembrar', args: { texto: 'opera na segunda' } }] },
+    });
+    const posted = bridge.requests.find((r) => r.method === 'POST' && r.url === '/v1/memoria');
+    assert.equal(posted.body.texto, 'opera na segunda');
+    await session.end();
+  } finally {
+    bridge.server.close();
   }
 });

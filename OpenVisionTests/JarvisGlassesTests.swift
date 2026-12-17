@@ -6,6 +6,35 @@ import XCTest
 
 final class JarvisGlassesTests: XCTestCase {
 
+    func testJarvisWakeWordAndVisionFallbacks() {
+        XCTAssertEqual(Constants.Voice.defaultWakeWord, "Jarvis")
+        XCTAssertEqual(AppSettings().wakeWord, "Jarvis")
+        XCTAssertTrue(WakePhrases.matches("jarvis, que horas são", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("Ei Jarvis, olha isso", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("hey jarvis", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("ok jarvis para", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("ok vision stop", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("hey vision", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.matches("uh, jarvis", custom: "Jarvis"))
+        XCTAssertFalse(WakePhrases.matches("eu falei com o jarvis ontem", custom: "Jarvis"))
+        XCTAssertFalse(WakePhrases.matches("jarvisson não conta", custom: "Jarvis"))
+        let paused = [
+            WakeSegment(text: "o tempo está bom", timestamp: 0, duration: 1.2),
+            WakeSegment(text: "Jarvis", timestamp: 1.8, duration: 0.4),
+        ]
+        XCTAssertTrue(WakePhrases.matches("o tempo está bom jarvis que horas", custom: "Jarvis", segments: paused))
+        let tight = [
+            WakeSegment(text: "o tempo está", timestamp: 0, duration: 0.8),
+            WakeSegment(text: "jarvis", timestamp: 0.9, duration: 0.3),
+        ]
+        XCTAssertFalse(WakePhrases.matches("o tempo está jarvis no meio", custom: "Jarvis", segments: tight))
+        XCTAssertTrue(WakePhrases.isAtStart("jarvis olha isso", custom: "Jarvis"))
+        XCTAssertTrue(WakePhrases.isAtStart("ei jarvis olha isso", custom: "Jarvis"))
+        XCTAssertFalse(WakePhrases.isAtStart(String(repeating: "palavra ", count: 6) + "jarvis", custom: "Jarvis"))
+        XCTAssertEqual(WakePhrases.stripLeading("Jarvis, que horas são", custom: "Jarvis"), "que horas são")
+        XCTAssertEqual(WakePhrases.stripLeading("me conta sobre o jarvis", custom: "Jarvis"), "me conta sobre o jarvis")
+    }
+
     func testRouteStaysOnTheBridgeUntilJarvisIsOn() {
         var settings = AppSettings()
         settings.openAIBaseURL = "https://ponte.exemplo/v1"

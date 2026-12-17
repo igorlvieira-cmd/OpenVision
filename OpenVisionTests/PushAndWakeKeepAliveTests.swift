@@ -44,11 +44,11 @@ final class PushAndWakeKeepAliveTests: XCTestCase {
 
     func testReactivationCounter() {
         var state = WakeWordReactivationState()
-        XCTAssertEqual(state.debugLine, "hey Muse no fundo: nenhuma reativação ainda")
+        XCTAssertEqual(state.debugLine, "Jarvis no fundo: nenhuma reativação ainda")
         state.record("interrupção encerrada")
         state.record("rota Bluetooth")
         XCTAssertEqual(state.count, 2)
         XCTAssertEqual(state.lastReason, "rota Bluetooth")
-        XCTAssertEqual(state.debugLine, "hey Muse no fundo: 2 reativações · último: rota Bluetooth")
+        XCTAssertEqual(state.debugLine, "Jarvis no fundo: 2 reativações · último: rota Bluetooth")
     }
 }

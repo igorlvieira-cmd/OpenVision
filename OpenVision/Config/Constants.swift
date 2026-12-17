@@ -80,8 +80,9 @@ enum Constants {
     // MARK: - Voice
 
     enum Voice {
-        /// Default wake word
-        static let defaultWakeWord = "Ok Vision"
+        /// Default wake word. A lone "Jarvis", also "ei jarvis", "hey jarvis" and "ok jarvis".
+        /// "Ok Vision" and "Hey Vision" stay as fallbacks.
+        static let defaultWakeWord = WakePhrases.primary
 
         /// Wake word cooldown to prevent double-detection (seconds)
         static let wakeWordCooldown: TimeInterval = 0.8
@@ -158,5 +159,152 @@ enum Constants {
 
         /// Conversation inactivity timeout before starting new (seconds)
         static let conversationInactivityTimeout: TimeInterval = 300 // 5 minutes
+    }
+}
+
+/// One word of the recognizer, with timing when Apple Speech provides it.
+struct WakeSegment: Equatable {
+    var text: String
+    var timestamp: TimeInterval
+    var duration: TimeInterval
+}
+
+/// Wake phrases. The name is the single word "Jarvis".
+/// "ei jarvis", "hey jarvis" and "ok jarvis" also count, and so do the old Vision phrases.
+enum WakePhrases {
+    static let primary = "Jarvis"
+    /// Gap before a lone "jarvis" that counts as a new utterance. Apple Speech reports this
+    /// as the time between the previous segment and the word itself.
+    static let bareWordPause: TimeInterval = 0.4
+    /// Filler allowed in front of a wake phrase ("uh, jarvis").
+    static let startLeeway = 12
+    /// Words that may sit alone in front of "jarvis" without making it mid-sentence.
+    static let bareFillers: Set<String> = ["uh", "um", "hum", "hmm", "ah", "oh", "eh", "oi", "ei"]
+    static let prefixed = ["ei jarvis", "hey jarvis", "ok jarvis", "okay jarvis", "o.k. jarvis", "o k jarvis"]
+    static let visionFallbacks = [
+        "ok vision", "okay vision", "o.k. vision", "o k vision",
+        "hey vision", "hi vision",
+        "a vision", "heavy vision", "have vision", "obey vision", "oak vision",
+    ]
+    static let contextualHints = ["Jarvis", "Ei Jarvis", "Hey Jarvis", "Ok Jarvis", "Ok Vision", "Okay Vision", "Hey Vision"]
+
+    /// Multi-word phrases, longest first. The bare name is not in this list.
+    static func phraseList(custom: String) -> [String] {
+        var seen = Set<String>()
+        var phrases: [String] = []
+        let customLower = custom.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let customPhrase = (customLower.isEmpty || customLower == "jarvis") ? [] : [customLower]
+        for phrase in prefixed + visionFallbacks + customPhrase where !phrase.isEmpty {
+            if seen.insert(phrase).inserted { phrases.append(phrase) }
+        }
+        return phrases.sorted { $0.count > $1.count }
+    }
+
+    /// True when the text should wake the app.
+    /// A lone "jarvis" counts only at the start of the utterance, or after `bareWordPause`
+    /// when segment timestamps are present. Without timestamps the lone word counts only at the start.
+    static func matches(_ text: String, custom: String, segments: [WakeSegment] = []) -> Bool {
+        let lower = text.lowercased()
+        if phraseList(custom: custom).contains(where: { wholeWordRange(of: $0, in: lower) != nil }) {
+            return true
+        }
+        return bareJarvisAccepted(text, segments: segments)
+    }
+
+    /// True when a wake phrase, including a lone "jarvis", sits at the start. Used to reject echo.
+    static func isAtStart(_ text: String, custom: String, leeway: Int = startLeeway) -> Bool {
+        let lower = text.lowercased()
+        for phrase in phraseList(custom: custom) + ["jarvis"] {
+            if let range = wholeWordRange(of: phrase, in: lower),
+               lower.distance(from: lower.startIndex, to: range.lowerBound) <= leeway {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Drops a wake phrase from the front of a command. A lone "jarvis" later in the sentence stays.
+    static func stripLeading(_ text: String, custom: String) -> String {
+        let lower = text.lowercased()
+        var best: Range<String.Index>?
+        for phrase in phraseList(custom: custom) {
+            guard let range = wholeWordRange(of: phrase, in: lower) else { continue }
+            guard lower.distance(from: lower.startIndex, to: range.lowerBound) <= startLeeway else { continue }
+            best = preferred(best, range)
+        }
+        if bareJarvisAtUtteranceStart(text), let range = wholeWordRange(of: "jarvis", in: lower) {
+            best = preferred(best, range)
+        }
+        guard let best else { return text }
+        return trimCommand(String(text[best.upperBound...]))
+    }
+
+    /// Text after the wake phrase that fired. Empty when nothing fired.
+    static func commandAfterWake(_ text: String, custom: String, segments: [WakeSegment] = []) -> String {
+        let lower = text.lowercased()
+        var best: Range<String.Index>?
+        for phrase in phraseList(custom: custom) {
+            if let range = wholeWordRange(of: phrase, in: lower),
+               best == nil || range.lowerBound < best!.lowerBound {
+                best = range
+            }
+        }
+        if bareJarvisAccepted(text, segments: segments),
+           let range = wholeWordRange(of: "jarvis", in: lower),
+           best == nil || range.lowerBound < best!.lowerBound {
+            best = range
+        }
+        guard let best else { return "" }
+        return trimCommand(String(text[best.upperBound...]))
+    }
+
+    /// The lone name is the first word, or it has a single filler ("uh", "oi") in front.
+    static func bareJarvisAtUtteranceStart(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        guard let range = wholeWordRange(of: "jarvis", in: lower) else { return false }
+        let prefix = String(lower[..<range.lowerBound])
+        let words = prefix.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        if words.isEmpty { return true }
+        return words.count == 1 && bareFillers.contains(words[0])
+    }
+
+    static func bareJarvisAccepted(_ text: String, segments: [WakeSegment]) -> Bool {
+        guard wholeWordRange(of: "jarvis", in: text.lowercased()) != nil else { return false }
+        if bareJarvisAtUtteranceStart(text) { return true }
+        guard !segments.isEmpty,
+              let index = segments.firstIndex(where: { wholeWordRange(of: "jarvis", in: $0.text.lowercased()) != nil })
+        else { return false }
+        if index == 0 { return true }
+        let previous = segments[index - 1]
+        let gap = segments[index].timestamp - (previous.timestamp + previous.duration)
+        return gap >= bareWordPause
+    }
+
+    private static func preferred(_ best: Range<String.Index>?, _ range: Range<String.Index>) -> Range<String.Index> {
+        guard let best else { return range }
+        if range.lowerBound < best.lowerBound { return range }
+        if range.lowerBound == best.lowerBound && range.upperBound > best.upperBound { return range }
+        return best
+    }
+
+    private static func trimCommand(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+    }
+
+    private static func wholeWordRange(of phrase: String, in lower: String) -> Range<String.Index>? {
+        guard !phrase.isEmpty else { return nil }
+        var search = lower.startIndex
+        while let found = lower.range(of: phrase, range: search..<lower.endIndex) {
+            let beforeOK = found.lowerBound == lower.startIndex || !isWord(lower[lower.index(before: found.lowerBound)])
+            let afterOK = found.upperBound == lower.endIndex || !isWord(lower[found.upperBound])
+            if beforeOK && afterOK { return found }
+            search = lower.index(after: found.lowerBound)
+        }
+        return nil
+    }
+
+    private static func isWord(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
     }
 }

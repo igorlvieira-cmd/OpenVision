@@ -9,6 +9,8 @@ export const FLAG_KEYS = [
   'webSearch',
   'quotaBackoff',
   'costGuard',
+  'memoria',
+  'tecnico',
 ];
 
 const ENV_NAMES = {
@@ -19,6 +21,8 @@ const ENV_NAMES = {
   webSearch: 'JARVIS_WEB_SEARCH',
   quotaBackoff: 'JARVIS_QUOTA_BACKOFF',
   costGuard: 'JARVIS_COST_GUARD',
+  memoria: 'JARVIS_MEMORIA',
+  tecnico: 'JARVIS_TECNICO',
 };
 
 export function truthy(value) {

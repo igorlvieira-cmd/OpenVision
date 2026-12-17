@@ -52,6 +52,34 @@ const cases = [
     to: 'const hits = [];',
     pattern: 'panel: personal data',
   },
+  {
+    name: 'memoria-flag',
+    file: 'glasses/session.js',
+    from: 'if (flags.memoria && state.bridge) {',
+    to: 'if (state.bridge) {',
+    pattern: 'memoria: flag off',
+  },
+  {
+    name: 'memoria-sensitive',
+    file: 'glasses/memoria.js',
+    from: 'if (!item || item.sensivel === true) continue;',
+    to: 'if (!item) continue;',
+    pattern: 'sensitive items are never injected',
+  },
+  {
+    name: 'tecnico-flag',
+    file: 'glasses/agentsGate.js',
+    from: "if (nome === 'tecnico') return flags.tecnico === true;",
+    to: "if (nome === 'tecnico') return true;",
+    pattern: 'tecnico: flag off',
+  },
+  {
+    name: 'memoria-cap',
+    file: 'glasses/memoria.js',
+    from: 'if (chosen.length >= MEMORY_ITEM_CAP) break;',
+    to: 'if (chosen.length >= 100000) break;',
+    pattern: 'the cap holds',
+  },
 ];
 
 let failed = 0;

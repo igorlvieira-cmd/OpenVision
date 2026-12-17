@@ -14,8 +14,8 @@ struct WakeWordReactivationState: Equatable {
     }
 
     var debugLine: String {
-        if count == 0 { return "hey Muse no fundo: nenhuma reativação ainda" }
-        return "hey Muse no fundo: \(count) reativações · último: \(lastReason)"
+        if count == 0 { return "Jarvis no fundo: nenhuma reativação ainda" }
+        return "Jarvis no fundo: \(count) reativações · último: \(lastReason)"
     }
 }
 
