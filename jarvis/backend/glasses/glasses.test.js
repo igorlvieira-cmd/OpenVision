@@ -17,7 +17,7 @@ import {
 } from './protocol.js';
 import { formatMemory, MEMORY_CHAR_CAP, MEMORY_ITEM_CAP, selectMemory } from './memoria.js';
 import { afirmaDelegacao, composeInstructions, glassesTools, horaBahia } from './rules.js';
-import { createGlassesRealtimeSession, runCalendarTool } from './session.js';
+import { createGlassesRealtimeSession, QUADRO_RECENTE_MS, runCalendarTool } from './session.js';
 import { listen } from './server.js';
 
 function fakeGemini() {
@@ -64,7 +64,25 @@ function startBridge(handler) {
   });
 }
 
-async function openSession({ flags, bridge, cost, schedule, events, phoneReply, pollMs = 0 }) {
+function frameMessage(data, text) {
+  const content = [];
+  if (text) content.push({ type: 'input_text', text });
+  content.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${data}` });
+  return { type: 'conversation.item.create', item: { type: 'message', role: 'user', content } };
+}
+
+function textMessage(text) {
+  return {
+    type: 'conversation.item.create',
+    item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+  };
+}
+
+function contentCalls(calls) {
+  return calls.filter((call) => call.text).map((call) => call.text);
+}
+
+async function openSession({ flags, bridge, cost, schedule, events, phoneReply, pollMs = 0, now }) {
   const gemini = fakeGemini();
   const sent = events || [];
   const session = createGlassesRealtimeSession({
@@ -73,6 +91,7 @@ async function openSession({ flags, bridge, cost, schedule, events, phoneReply, 
     cost,
     schedule,
     pollMs,
+    now,
     phoneTimeoutMs: 2000,
     createClient: gemini.createClient,
     send: (event) => {
@@ -638,4 +657,96 @@ test('the clock is America/Bahia and a sha or number is read exactly', () => {
   assert.match(prompt, /Nunca diga a hora em UTC/);
   assert.match(prompt, /leia o valor exato/);
   assert.match(prompt, /Não arredonde/);
+});
+
+const DESCREVA = 'Descreva o que está na imagem, em português, bem curto.';
+
+test('image: photo with text is one turn and not video plus a later text', async () => {
+  const { session, gemini } = await openSession({ flags: { openaiRealtime: true } });
+  await session.start();
+  await session.handleClient(frameMessage('FOTO', 'o que é isso?'));
+  await session.handleClient({ type: 'response.create' });
+  assert.equal(gemini.calls.some((call) => call.video), false);
+  assert.deepEqual(contentCalls(gemini.calls), [{
+    turns: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: 'FOTO' } },
+        { text: 'o que é isso?' },
+      ],
+    }],
+    turnComplete: true,
+  }]);
+  await session.end();
+});
+
+test('image: frame then response.create sends that frame with the description', async () => {
+  let t = 1_000;
+  const { session, gemini } = await openSession({ flags: { openaiRealtime: true }, now: () => t });
+  await session.start();
+  await session.handleClient(frameMessage('QUADRO'));
+  t += QUADRO_RECENTE_MS;
+  await session.handleClient({ type: 'response.create' });
+  assert.deepEqual(gemini.calls.filter((call) => call.video), [
+    { video: { mimeType: 'image/jpeg', data: 'QUADRO' } },
+  ]);
+  assert.deepEqual(contentCalls(gemini.calls), [{
+    turns: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: 'QUADRO' } },
+        { text: DESCREVA },
+      ],
+    }],
+    turnComplete: true,
+  }]);
+  await session.end();
+});
+
+test('image: a live frame without a question stays realtime video', async () => {
+  const { session, gemini } = await openSession({ flags: { openaiRealtime: true } });
+  await session.start();
+  await session.handleClient(frameMessage('QUADRO'));
+  assert.deepEqual(gemini.calls, [{ video: { mimeType: 'image/jpeg', data: 'QUADRO' } }]);
+  await session.end();
+});
+
+test('image: a frame older than the window is not attached', async () => {
+  let t = 8_000;
+  const { session, gemini } = await openSession({ flags: { openaiRealtime: true }, now: () => t });
+  await session.start();
+  await session.handleClient(frameMessage('VELHO'));
+  t += QUADRO_RECENTE_MS + 1;
+  await session.handleClient({ type: 'response.create' });
+  assert.deepEqual(gemini.calls, [{ video: { mimeType: 'image/jpeg', data: 'VELHO' } }]);
+  await session.handleClient(textMessage('e agora?'));
+  assert.deepEqual(contentCalls(gemini.calls), [{
+    turns: [{ role: 'user', parts: [{ text: 'e agora?' }] }],
+    turnComplete: true,
+  }]);
+  assert.equal(JSON.stringify(contentCalls(gemini.calls)).includes('VELHO'), false);
+  await session.end();
+});
+
+test('image: a question just after a frame shares that frame', async () => {
+  let t = 5_000;
+  const { session, gemini } = await openSession({ flags: { openaiRealtime: true }, now: () => t });
+  await session.start();
+  await session.handleClient(frameMessage('QUADRO'));
+  t += 1;
+  await session.handleClient(textMessage('que planta é essa?'));
+  assert.deepEqual(gemini.calls.filter((call) => call.video), [
+    { video: { mimeType: 'image/jpeg', data: 'QUADRO' } },
+  ]);
+  assert.deepEqual(contentCalls(gemini.calls), [{
+    turns: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: 'QUADRO' } },
+        { text: 'que planta é essa?' },
+      ],
+    }],
+    turnComplete: true,
+  }]);
+  await session.end();
 });

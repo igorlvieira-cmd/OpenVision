@@ -25,6 +25,11 @@ import {
 
 const TERMINAL = new Set(['concluida', 'erro']);
 
+/** Janela em que um quadro ao vivo ainda entra no mesmo turno da pergunta. */
+export const QUADRO_RECENTE_MS = 10_000;
+
+const TEXTO_QUADRO = 'Descreva o que está na imagem, em português, bem curto.';
+
 export async function runCalendarTool(calendar, name, args = {}) {
   if (name === 'calendar_delete_event' && args.confirmed !== true) {
     return 'Não apaguei nada. Confirme em voz alta que posso apagar esse compromisso e eu só apago depois disso.';
@@ -69,6 +74,7 @@ export function createGlassesRealtimeSession(options) {
     tasks: new Map(),
     phoneWait: new Map(),
     promptedImage: false,
+    ultimoQuadro: null,
     userSpeech: new TranscriptBuffer(),
     jarvisSpeech: new TranscriptBuffer(),
     timer: null,
@@ -335,6 +341,28 @@ export function createGlassesRealtimeSession(options) {
     }
   }
 
+  function quadroRecente() {
+    const quadro = state.ultimoQuadro;
+    if (!quadro) return null;
+    if (now() - quadro.em > QUADRO_RECENTE_MS) return null;
+    return quadro;
+  }
+
+  function turnoUsuario(parts) {
+    return { turns: [{ role: 'user', parts }], turnComplete: true };
+  }
+
+  function enviarTurno(parts) {
+    state.gemini.sendClientContent?.(turnoUsuario(parts));
+  }
+
+  function partesComQuadro(data, texto) {
+    return [
+      { inlineData: { mimeType: 'image/jpeg', data } },
+      { text: texto },
+    ];
+  }
+
   return {
     get connects() { return state.connects; },
     get resumo() { return state.resumo; },
@@ -378,23 +406,28 @@ export function createGlassesRealtimeSession(options) {
         return;
       }
       if (op.op === 'image' && state.gemini) {
-        state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || 'image/jpeg', data: op.data } });
-        state.promptedImage = false;
         if (op.text) {
           state.promptedImage = true;
-          state.gemini.sendClientContent?.({
-            turns: [{ role: 'user', parts: [{ text: op.text }] }],
-            turnComplete: true,
-          });
+          enviarTurno(partesComQuadro(op.data, op.text));
+          return;
         }
+        state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || 'image/jpeg', data: op.data } });
+        state.promptedImage = false;
+        state.ultimoQuadro = { data: op.data, em: now() };
+        return;
+      }
+      if (op.op === 'text' && state.gemini && op.text) {
+        state.promptedImage = true;
+        const quadro = quadroRecente();
+        const parts = quadro ? partesComQuadro(quadro.data, op.text) : [{ text: op.text }];
+        enviarTurno(parts);
         return;
       }
       if (op.op === 'respond' && state.gemini && !state.promptedImage) {
+        const quadro = quadroRecente();
+        if (!quadro) return;
         state.promptedImage = true;
-        state.gemini.sendClientContent?.({
-          turns: [{ role: 'user', parts: [{ text: 'Descreva o que está na imagem, em português, bem curto.' }] }],
-          turnComplete: true,
-        });
+        enviarTurno(partesComQuadro(quadro.data, TEXTO_QUADRO));
         return;
       }
       if (op.op === 'cancel') {
