@@ -30,6 +30,8 @@ struct GlassesSettingsView: View {
                     .font(.caption2)
                 Text(metrics.latencyLine)
                     .font(.caption2)
+                Text(JarvisVision.costNote)
+                    .font(.caption2)
             } header: {
                 Text("Diagnóstico")
             }

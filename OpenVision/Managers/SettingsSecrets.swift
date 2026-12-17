@@ -22,6 +22,7 @@ enum SettingsSecrets {
         ("keenableAPIKey", \.keenableAPIKey),
         ("telemetryToken", \.telemetryToken),
         ("telemetryPassword", \.telemetryPassword),
+        ("jarvisToken", \.jarvisToken),
     ]
 
     /// What the Keychain said about one account: a value, nothing stored, or no answer (it can't

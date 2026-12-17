@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F1A2B3C4D5E6F708192A3B02 /* JarvisGlasses.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E6F708192A3B01 /* JarvisGlasses.swift */; };
+		F1A2B3C4D5E6F708192A3B05 /* JarvisSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E6F708192A3B04 /* JarvisSettingsView.swift */; };
+		F1A2B3C4D5E6F708192A3B07 /* JarvisAoVivoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E6F708192A3B06 /* JarvisAoVivoView.swift */; };
+		F1A2B3C4D5E6F708192A3B09 /* JarvisGlassesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A2B3C4D5E6F708192A3B08 /* JarvisGlassesTests.swift */; };
 		078740423AF3C3A875516A5D /* MeetingSummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87ABAF3CAA8DDB89A4D99B81 /* MeetingSummarizer.swift */; };
 		08440F1603742AB28B2B4815 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = 8F8A2A9D74F79603F186C7B4 /* Tokenizers */; };
 		0CD9B9D7D0854411C0A04148 /* AIBackendProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A900F00D2451513A29BC4C6F /* AIBackendProtocol.swift */; };
@@ -303,6 +307,10 @@
 		F3F5F5A8639AA59677E878FB /* MeetingsTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingsTool.swift; sourceTree = "<group>"; };
 		F45F55A97C67CC055B44A349 /* ClipboardTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardTool.swift; sourceTree = "<group>"; };
 		FFDF4A693D2CEB248757FBD3 /* OpenAIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAIService.swift; sourceTree = "<group>"; };
+		F1A2B3C4D5E6F708192A3B01 /* JarvisGlasses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JarvisGlasses.swift; sourceTree = "<group>"; };
+		F1A2B3C4D5E6F708192A3B04 /* JarvisSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JarvisSettingsView.swift; sourceTree = "<group>"; };
+		F1A2B3C4D5E6F708192A3B06 /* JarvisAoVivoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JarvisAoVivoView.swift; sourceTree = "<group>"; };
+		F1A2B3C4D5E6F708192A3B08 /* JarvisGlassesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JarvisGlassesTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -336,6 +344,8 @@
 				D90D9F1BC899853EFD1C56C0 /* DocumentsSettingsView.swift */,
 				773753CA73EBA9F8C78BD8E4 /* GeminiSettingsView.swift */,
 				C1BFC8380B5BDA0778E04EAB /* GemmaSettingsView.swift */,
+				F1A2B3C4D5E6F708192A3B06 /* JarvisAoVivoView.swift */,
+				F1A2B3C4D5E6F708192A3B04 /* JarvisSettingsView.swift */,
 				ED25EC5E800C216965A50F8A /* GlassesSettingsView.swift */,
 				179C0876BB1891478A806702 /* GrokSettingsView.swift */,
 				6102B753E2737E698B780C8E /* HermesSettingsView.swift */,
@@ -533,6 +543,14 @@
 			path = VoiceAgent;
 			sourceTree = "<group>";
 		};
+		F1A2B3C4D5E6F708192A3B03 /* Jarvis */ = {
+			isa = PBXGroup;
+			children = (
+				F1A2B3C4D5E6F708192A3B01 /* JarvisGlasses.swift */,
+			);
+			path = Jarvis;
+			sourceTree = "<group>";
+		};
 		73C8E684016E1E082B6511F2 /* Services */ = {
 			isa = PBXGroup;
 			children = (
@@ -540,6 +558,7 @@
 				95CA46C43A53365AD4139930 /* AppleFoundation */,
 				A29C7061AA685E560166CE85 /* Audio */,
 				7B780FDA4F96B3F7AB139870 /* Documents */,
+				F1A2B3C4D5E6F708192A3B03 /* Jarvis */,
 				2250FA48F206C7E76373000D /* GeminiLive */,
 				B929FE4E9AB889620F64C057 /* GemmaLocal */,
 				8A48BDC50C59094410D90476 /* LiveVision */,
@@ -763,6 +782,7 @@
 				641FA355FB2C0B37F5575730 /* HermesTests.swift */,
 				511CA0DD16C8C901BA10C6C3 /* KeenableSearchTests.swift */,
 				DD3DFE96152AAE9145F104D6 /* LocalAgentRouteTests.swift */,
+				F1A2B3C4D5E6F708192A3B08 /* JarvisGlassesTests.swift */,
 				0401AC51F0F4996ED3A175B1 /* MeetingNotesTests.swift */,
 				BE4D7E31C137C29246EB9281 /* NativeToolSupportTests.swift */,
 				A2D0406DCB5F627611BBD2B4 /* SettingsSecretsTests.swift */,
@@ -947,6 +967,7 @@
 				2241E9878F41D5D5856C9502 /* HermesTests.swift in Sources */,
 				4A70BBFF4A4F7922803AA4AC /* KeenableSearchTests.swift in Sources */,
 				DC6776A7CBFBB8E151FB6B85 /* LocalAgentRouteTests.swift in Sources */,
+				F1A2B3C4D5E6F708192A3B09 /* JarvisGlassesTests.swift in Sources */,
 				C6374C904C6AAE307841F3BD /* MeetingNotesTests.swift in Sources */,
 				5F19226406CF5B705B57BACF /* NativeToolSupportTests.swift in Sources */,
 				F999D96ED7C879D8C3826786 /* SettingsSecretsTests.swift in Sources */,
@@ -1034,6 +1055,9 @@
 				8824713774A7E4EBB09E0398 /* OAuthTokenStore.swift in Sources */,
 				37787EEECF8236DABFDE4D3D /* OVExceptionCatcher.m in Sources */,
 				2947D6E5D6D5B7080C53D478 /* OnboardingView.swift in Sources */,
+				F1A2B3C4D5E6F708192A3B02 /* JarvisGlasses.swift in Sources */,
+				F1A2B3C4D5E6F708192A3B05 /* JarvisSettingsView.swift in Sources */,
+				F1A2B3C4D5E6F708192A3B07 /* JarvisAoVivoView.swift in Sources */,
 				A17626C4B92966423AF06452 /* OpenAIRealtimeService.swift in Sources */,
 				223474C328BCC3C81ADCB93D /* OpenAIService.swift in Sources */,
 				800BD44B75446351A267E190 /* OpenAISettingsView.swift in Sources */,

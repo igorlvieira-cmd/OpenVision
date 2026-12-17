@@ -206,6 +206,17 @@ struct AppSettings: Codable, Equatable {
     /// Voice used by the OpenAI Realtime backend.
     var openAIRealtimeVoice: String = "marin"
 
+    // MARK: - Jarvis on the glasses
+
+    /// Off keeps the continuous conversation on the current OpenAI base URL (the ponte).
+    var jarvisEnabled: Bool = false
+    /// HTTPS host of the glasses Jarvis. No `/v1` suffix. The app adds `/realtime`.
+    var jarvisBaseURL: String = ""
+    /// Bearer token for that server. Kept in the Keychain, not in settings.json.
+    var jarvisToken: String = ""
+    /// While on, glasses frames go up at most once a second, downscaled.
+    var jarvisVisionEnabled: Bool = false
+
     // MARK: - Grok Configuration
 
     /// xAI API key, or a SuperGrok sign-in (tokens live in the Keychain, not here).
@@ -392,6 +403,13 @@ struct AppSettings: Codable, Equatable {
     /// Whether the local Gemma backend is ready (model downloaded)
     var isLocalGemmaConfigured: Bool {
         localGemmaModelReady
+    }
+
+    /// Jarvis is selected and has both a host and a token.
+    var isJarvisConfigured: Bool {
+        jarvisEnabled
+            && !jarvisBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !jarvisToken.isEmpty
     }
 
     /// Whether the currently selected backend is configured

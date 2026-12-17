@@ -1,0 +1,410 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import WebSocket from 'ws';
+import { TranscriptBuffer } from '../conversation/transcript.js';
+import { destinoPermitido } from './agentsGate.js';
+import { createBackoff } from './backoff.js';
+import { createBridgeClient } from './bridge.js';
+import { createCostGuard } from './costGuard.js';
+import { loadFlags } from './flags.js';
+import { screenAggregates } from './personalData.js';
+import {
+  geminiToClientEvents,
+  interpretClientEvent,
+  sessionCreatedEvent,
+} from './protocol.js';
+import { composeInstructions, glassesTools } from './rules.js';
+import { createGlassesRealtimeSession, runCalendarTool } from './session.js';
+import { listen } from './server.js';
+
+function fakeGemini() {
+  const calls = [];
+  const box = { config: null, callbacks: null };
+  const live = {
+    sendRealtimeInput: (msg) => calls.push(msg),
+    sendToolResponse: (msg) => calls.push({ tool: msg }),
+    sendClientContent: (msg) => calls.push({ text: msg }),
+    close() { calls.push({ closed: true }); },
+  };
+  return {
+    calls,
+    box,
+    createClient: () => ({
+      live: {
+        connect: async (opts) => {
+          box.config = opts.config;
+          box.callbacks = opts.callbacks;
+          return live;
+        },
+      },
+    }),
+  };
+}
+
+function startBridge(handler) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let body = null;
+    if (raw) body = JSON.parse(raw);
+    requests.push({ method: req.method, url: req.url, body });
+    const result = await handler({ method: req.method, url: req.url, body });
+    res.writeHead(result.status || 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(result.json ?? {}));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, requests, url: `http://127.0.0.1:${server.address().port}` });
+    });
+  });
+}
+
+async function openSession({ flags, bridge, cost, schedule, events, phoneReply, pollMs = 0 }) {
+  const gemini = fakeGemini();
+  const sent = events || [];
+  const session = createGlassesRealtimeSession({
+    flags,
+    bridge,
+    cost,
+    schedule,
+    pollMs,
+    phoneTimeoutMs: 2000,
+    createClient: gemini.createClient,
+    send: (event) => {
+      sent.push(event);
+      if (phoneReply && event.type === 'jarvis.phone_action') phoneReply(session, event);
+    },
+  });
+  return { session, gemini, sent };
+}
+
+test('flags: every switch is off unless asked', () => {
+  const flags = loadFlags({ env: {} });
+  assert.deepEqual(flags, {
+    openaiRealtime: false, bridge: false, businessPanel: false, calendar: false,
+    webSearch: false, quotaBackoff: false, costGuard: false,
+  });
+  const fromFile = loadFlags({
+    env: { JARVIS_OPENAI_REALTIME: '0' },
+    fileText: JSON.stringify({ openaiRealtime: true, bridge: true }),
+  });
+  assert.equal(fromFile.openaiRealtime, false);
+  assert.equal(fromFile.bridge, true);
+  assert.equal(loadFlags({ env: { JARVIS_COST_GUARD: 'sim' } }).costGuard, true);
+});
+
+test('protocol: session.created translates audio, image, cancel and Gemini output', async () => {
+  assert.equal(sessionCreatedEvent().type, 'session.created');
+  const audio = interpretClientEvent({
+    type: 'input_audio_buffer.append',
+    audio: Buffer.from('abc').toString('base64'),
+  });
+  assert.equal(audio.op, 'audio');
+  assert.equal(audio.pcm.toString(), 'abc');
+  const image = interpretClientEvent({
+    type: 'conversation.item.create',
+    item: { content: [{ type: 'input_text', text: 'olha isso' }, { type: 'input_image', image_url: 'data:image/jpeg;base64,AAAA' }] },
+  });
+  assert.equal(image.op, 'image');
+  assert.equal(image.data, 'AAAA');
+  assert.equal(image.text, 'olha isso');
+  assert.equal(interpretClientEvent({ type: 'response.cancel' }).op, 'cancel');
+  assert.equal(interpretClientEvent({ type: 'session.update', session: { instructions: 'You are a pirate' } }).op, 'session.update');
+
+  const translated = geminiToClientEvents({
+    serverContent: { interrupted: true },
+  }, { user: new TranscriptBuffer(), jarvis: new TranscriptBuffer() });
+  assert.ok(translated.events.some((e) => e.type === 'input_audio_buffer.speech_started'));
+  assert.equal(translated.events.some((e) => e.type === 'response.output_audio.delta'), false);
+  const spoken = geminiToClientEvents({
+    serverContent: {
+      modelTurn: { parts: [{ inlineData: { data: 'QQ==' } }] },
+      outputTranscription: { text: 'olá' },
+      turnComplete: true,
+    },
+  }, { user: new TranscriptBuffer(), jarvis: new TranscriptBuffer() });
+  assert.ok(spoken.events.some((e) => e.type === 'response.output_audio.delta' && e.delta === 'QQ=='));
+  assert.ok(spoken.events.some((e) => e.type === 'response.output_audio_transcript.delta' && e.delta === 'olá'));
+  assert.ok(spoken.events.some((e) => e.type === 'response.done'));
+
+  const { session, gemini, sent } = await openSession({ flags: { openaiRealtime: true } });
+  await session.start();
+  assert.equal(sent[0].type, 'session.created');
+  await session.handleClient({ type: 'session.update', session: { instructions: 'You are a pirate' } });
+  assert.ok(sent.some((e) => e.type === 'session.updated'));
+  assert.equal(gemini.box.config.speechConfig.languageCode, 'pt-BR');
+  assert.match(gemini.box.config.systemInstruction, /Hey Muse/);
+  assert.doesNotMatch(gemini.box.config.systemInstruction, /pirate/);
+  await session.handleClient({ type: 'input_audio_buffer.append', audio: Buffer.from('mic').toString('base64') });
+  assert.equal(gemini.calls[0].audio.mimeType, 'audio/pcm;rate=24000');
+  assert.equal(Buffer.from(gemini.calls[0].audio.data, 'base64').toString(), 'mic');
+  await session.handleClient({ type: 'response.cancel' });
+  assert.ok(gemini.calls.some((c) => c.activityStart));
+  await session.end();
+});
+
+test('delegation: round trip posts and returns the result', async () => {
+  assert.equal(destinoPermitido('Grok'), true);
+  assert.equal(destinoPermitido('Muse'), true);
+  assert.equal(destinoPermitido('Claude'), false);
+  assert.equal(destinoPermitido('Codex'), false);
+  const bridge = await startBridge(({ method, url }) => {
+    if (method === 'GET' && url === '/v1/contexto') return { json: { resumo: '' } };
+    if (method === 'POST' && url === '/v1/delegar') return { json: { id: 't1', status: 'aceita' } };
+    if (method === 'GET' && url === '/v1/tarefas/t1') return { json: { id: 't1', status: 'concluida', resultado: 'Laudo revisado.' } };
+    if (method === 'POST' && url === '/v1/feed') return { json: { ok: true } };
+    return { status: 404, json: { erro: 'nao' } };
+  });
+  try {
+    const client = createBridgeClient({ baseUrl: bridge.url, token: 'ponte-token', fetchImpl: fetch });
+    const { session, gemini, sent } = await openSession({
+      flags: { openaiRealtime: true, bridge: true },
+      bridge: client,
+    });
+    await session.start();
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'c1', name: 'delegar_tarefa', args: { tarefa: 'revisar o turno', destino: 'Grok' } }] },
+    });
+    const posted = bridge.requests.find((r) => r.url === '/v1/delegar');
+    assert.equal(posted.body.destino, 'Grok');
+    assert.equal(posted.body.tarefa, 'revisar o turno');
+    assert.equal(destinoPermitido('claude'), false);
+    await session.pollOnce();
+    const task = sent.find((e) => e.type === 'jarvis.task' && e.status === 'concluida');
+    assert.equal(task.resultado, 'Laudo revisado.');
+    assert.ok(gemini.calls.some((c) => c.text && /Laudo revisado/.test(JSON.stringify(c.text))));
+    assert.ok(bridge.requests.some((r) => r.url === '/v1/feed'));
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'c2', name: 'delegar_tarefa', args: { tarefa: 'x', destino: 'Claude' } }] },
+    });
+    assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 1);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('context: summary is in the instructions', async () => {
+  const bridge = await startBridge(({ url }) => {
+    if (url === '/v1/contexto') return { json: { resumo: 'Igor opera na segunda.' } };
+    return { json: { ok: true } };
+  });
+  try {
+    const { session, gemini } = await openSession({
+      flags: { bridge: true, openaiRealtime: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    assert.match(gemini.box.config.systemInstruction, /Igor opera na segunda/);
+    assert.match(composeInstructions('Igor opera na segunda.'), /Igor opera na segunda/);
+    assert.doesNotMatch(composeInstructions(''), /Igor opera/);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('transcript: posted to the bridge at the end', async () => {
+  const bridge = await startBridge(() => ({ json: { ok: true, resumo: '' } }));
+  try {
+    const { session, gemini } = await openSession({
+      flags: { bridge: true, openaiRealtime: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    await gemini.box.callbacks.onmessage({
+      serverContent: { inputTranscription: { text: 'bom dia', finished: true } },
+    });
+    await session.end();
+    const posted = bridge.requests.find((r) => r.method === 'POST' && r.url === '/v1/transcricao');
+    assert.ok(posted, 'a transcrição tem de ir para /v1/transcricao');
+    assert.equal(posted.body.falas[0].papel, 'usuario');
+    assert.match(posted.body.falas[0].texto, /bom dia/);
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('backoff: 1011 stops reconnect', async () => {
+  const planned = [];
+  const { session, gemini } = await openSession({
+    flags: { openaiRealtime: true, quotaBackoff: true },
+    schedule: (fn, ms) => { planned.push({ fn, ms }); },
+  });
+  await session.start();
+  assert.equal(session.connects, 1);
+  gemini.box.callbacks.onclose({ code: 1011, reason: 'quota' });
+  assert.equal(session.backoff.stopped, true);
+  assert.equal(planned.length, 0);
+  await session.handleClient({ type: 'input_audio_buffer.append', audio: Buffer.from('a').toString('base64') });
+  assert.equal(session.connects, 1);
+});
+
+test('backoff: other closes wait and then double until the cap', () => {
+  const backoff = createBackoff({ baseMs: 1000, capMs: 3000 });
+  assert.equal(backoff.observe(1006, 'bye').delayMs, 1000);
+  assert.equal(backoff.observe(1006, 'bye').delayMs, 2000);
+  assert.equal(backoff.observe(1006, 'bye').delayMs, 3000);
+  assert.equal(backoff.observe(1006, 'bye').delayMs, 3000);
+  assert.equal(backoff.stopped, false);
+});
+
+test('cost: ceiling refuses a new session', async () => {
+  const store = { ms: 0, day: new Date().toISOString().slice(0, 10) };
+  const cost = createCostGuard({
+    ceilingMinutes: 0,
+    load: () => store,
+    save: (data) => Object.assign(store, data),
+  });
+  let created = 0;
+  const sent = [];
+  const session = createGlassesRealtimeSession({
+    flags: { costGuard: true, openaiRealtime: true },
+    cost,
+    send: (event) => sent.push(event),
+    createClient: () => { created += 1; return { live: { connect: async () => { throw new Error('nao'); } } }; },
+  });
+  const result = await session.start();
+  assert.equal(result.refused, true);
+  assert.equal(created, 0);
+  assert.match(sent.map((e) => e.error?.message || e.texto || '').join(' '), /limite diário/);
+  const open = createCostGuard({
+    ceilingMinutes: 30,
+    load: () => ({ day: new Date().toISOString().slice(0, 10), ms: 0 }),
+    save: () => {},
+  });
+  assert.equal(open.allow(), true);
+  open.add(60_000);
+});
+
+test('panel: personal data is refused', async () => {
+  const dirty = screenAggregates({ numeros: { pecas: 3 }, paciente: 'Ana Lima', cpf: '123.456.789-00' });
+  assert.equal(dirty.ok, false);
+  assert.doesNotMatch(dirty.spoken, /Ana|123\.456/);
+  const clean = screenAggregates({ periodo: 'hoje', numeros: { pecas: 12, turnos: 2 } });
+  assert.equal(clean.ok, true);
+  assert.match(clean.spoken, /pecas 12/);
+
+  const bridge = await startBridge(({ url }) => {
+    if (url === '/v1/fabrica/agregados') return { json: { numeros: { pecas: 3 }, paciente: 'Ana Lima' } };
+    return { json: { resumo: '' } };
+  });
+  try {
+    const { session, gemini, sent } = await openSession({
+      flags: { businessPanel: true, bridge: true, openaiRealtime: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'b1', name: 'show_business_dashboard', args: {} }] },
+    });
+    assert.equal(sent.some((e) => e.type === 'jarvis.card'), false);
+    assert.doesNotMatch(JSON.stringify(sent), /Ana Lima/);
+    await session.end();
+  } finally {
+    bridge.server.close();
+  }
+});
+
+test('search stays off until the flag is on, and the calendar delete waits for a spoken yes', async () => {
+  assert.equal(glassesTools({}).some((t) => t.googleSearch), false);
+  assert.equal(glassesTools({ webSearch: true }).some((t) => t.googleSearch), true);
+  const calls = [];
+  const calendar = { runTool: async (name) => { calls.push(name); return 'apagado'; } };
+  const blocked = await runCalendarTool(calendar, 'calendar_delete_event', { event: 'e3', confirmed: false });
+  assert.match(blocked, /Não apaguei/);
+  assert.deepEqual(calls, []);
+  await runCalendarTool(calendar, 'calendar_delete_event', { event: 'e3', confirmed: true });
+  assert.deepEqual(calls, ['calendar_delete_event']);
+});
+
+test('phone: a link runs, a call waits for the phone to confirm', async () => {
+  const { session, gemini, sent } = await openSession({
+    flags: { openaiRealtime: true },
+    phoneReply: (current, event) => {
+      current.handleClient({ type: 'jarvis.phone_action_result', id: event.id, result: 'Aberto.' });
+    },
+  });
+  await session.start();
+  await gemini.box.callbacks.onmessage({
+    toolCall: { functionCalls: [{ id: 'p1', name: 'phone_action', args: { action: 'open_url', value: 'https://exemplo.com' } }] },
+  });
+  const opened = sent.find((e) => e.type === 'jarvis.phone_action' && e.action === 'open_url');
+  assert.equal(opened.needs_confirmation, false);
+  await gemini.box.callbacks.onmessage({
+    toolCall: { functionCalls: [{ id: 'p2', name: 'phone_action', args: { action: 'call', target: 'Ana' } }] },
+  });
+  const call = sent.find((e) => e.type === 'jarvis.phone_action' && e.action === 'call');
+  assert.equal(call.needs_confirmation, true);
+  await gemini.box.callbacks.onmessage({
+    toolCall: { functionCalls: [{ id: 'p3', name: 'phone_action', args: { action: 'flashlight', value: 'on' } }] },
+  });
+  assert.equal(sent.filter((e) => e.type === 'jarvis.phone_action').length, 2);
+  await session.end();
+});
+
+test('the glasses server does not start CLI agents', () => {
+  const src = fs.readFileSync(new URL('./server.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /ClaudeWorker|Codex|runAgentCli|LFMRealtime|quickActions|avatar\//);
+});
+
+test('realtime socket: off, wrong token, then session.created', async () => {
+  const off = await listen({
+    port: 0,
+    token: 'segredo',
+    flags: { openaiRealtime: false },
+    createClient: fakeGemini().createClient,
+  });
+  try {
+    const refused = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${off.port}/realtime?model=gemini-3.8-live`, {
+        headers: { authorization: 'Bearer segredo' },
+      });
+      const timer = setTimeout(() => reject(new Error('timeout')), 2000);
+      ws.on('error', (error) => { clearTimeout(timer); resolve(error); });
+      ws.on('open', () => { clearTimeout(timer); reject(new Error('abriu desligado')); });
+    });
+    assert.match(String(refused.message), /403/);
+  } finally {
+    await new Promise((resolve) => off.server.close(resolve));
+  }
+
+  const on = await listen({
+    port: 0,
+    token: 'segredo',
+    flags: { openaiRealtime: true },
+    pollMs: 0,
+    createClient: fakeGemini().createClient,
+  });
+  try {
+    const denied = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${on.port}/v1/realtime?model=gemini-3.8-live`, {
+        headers: { authorization: 'Bearer errado' },
+      });
+      const timer = setTimeout(() => reject(new Error('timeout')), 2000);
+      ws.on('error', (error) => { clearTimeout(timer); resolve(error); });
+      ws.on('open', () => { clearTimeout(timer); reject(new Error('token errado entrou')); });
+    });
+    assert.match(String(denied.message), /401/);
+
+    const created = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${on.port}/realtime?model=gemini-3.8-live`, {
+        headers: { authorization: 'Bearer segredo' },
+      });
+      const timer = setTimeout(() => reject(new Error('timeout')), 2000);
+      ws.on('message', (data) => {
+        clearTimeout(timer);
+        resolve(JSON.parse(data.toString()));
+        ws.close();
+      });
+      ws.on('error', (error) => { clearTimeout(timer); reject(error); });
+    });
+    assert.equal(created.type, 'session.created');
+  } finally {
+    await new Promise((resolve) => on.server.close(resolve));
+  }
+});

@@ -43,6 +43,17 @@ struct SettingsView: View {
                         }
                     }
 
+                    NavigationLink {
+                        JarvisSettingsView()
+                    } label: {
+                        HStack {
+                            Label("Jarvis", systemImage: "waveform")
+                            Spacer()
+                            Text(settingsManager.settings.jarvisEnabled ? "Ligado" : "Desligado")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     // Only show for Gemini Live (OpenClaw has its own system prompt & memories)
                     if settingsManager.settings.aiBackend == .geminiLive {
                         NavigationLink {

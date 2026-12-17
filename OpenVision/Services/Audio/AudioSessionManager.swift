@@ -123,7 +123,7 @@ final class AudioSessionManager {
     /// activate the session *first* — only then does iOS expose the HFP input in `availableInputs`
     /// (this is what previously made the glasses mic undetectable: the phone route disallows HFP).
     @discardableResult
-    func configureForGlasses(exclusiveMic: Bool = false) throws -> Bool {
+    func configureForGlasses(exclusiveMic: Bool = false, voiceProcessing: Bool = false) throws -> Bool {
         // `.mixWithOthers` lets the recognizer coexist with a camera stream. With no stream it
         // also keeps this session from owning the mic in the foreground, so the wake word stays
         // deaf until the app is backgrounded and the audio mode takes the session. Exclusive
@@ -132,7 +132,7 @@ final class AudioSessionManager {
         if !exclusiveMic { options.insert(.mixWithOthers) }
         try audioSession.setCategory(
             .playAndRecord,
-            mode: .default,
+            mode: voiceProcessing ? .voiceChat : .default,
             options: options
         )
         try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
@@ -157,10 +157,10 @@ final class AudioSessionManager {
     /// spoken responses out of the LOUD speaker. Without `.defaultToSpeaker`, `.playAndRecord`
     /// routes output to the quiet earpiece — which is why phone-only audio was inaudible.
     /// `.allowBluetoothA2DP` still lets AirPods / other Bluetooth audio work when present.
-    func configureForPhone() throws {
+    func configureForPhone(voiceProcessing: Bool = false) throws {
         try audioSession.setCategory(
             .playAndRecord,
-            mode: .default,
+            mode: voiceProcessing ? .voiceChat : .default,
             options: [.defaultToSpeaker, .allowBluetoothA2DP]
         )
         try audioSession.setActive(true)

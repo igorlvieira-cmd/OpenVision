@@ -16,6 +16,9 @@ final class AudioCaptureService: ObservableObject {
     /// Called when audio data is captured (PCM Int16, mono)
     var onAudioCaptured: ((Data) -> Void)?
 
+    /// Voice-processing I/O (echo cancellation) while Jarvis is playing and the mic stays open.
+    var voiceProcessingEnabled = false
+
     // MARK: - Audio Engine
 
     private var audioEngine: AVAudioEngine?
@@ -62,6 +65,10 @@ final class AudioCaptureService: ObservableObject {
         // Get native format
         let nativeFormat = inputNode.outputFormat(forBus: 0)
         print("[AudioCapture] Native format: \(nativeFormat)")
+
+        if voiceProcessingEnabled {
+            try? inputNode.setVoiceProcessingEnabled(true)
+        }
 
         // Install tap in native format
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { [weak self] buffer, _ in
