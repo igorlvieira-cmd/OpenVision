@@ -80,6 +80,42 @@ const cases = [
     to: 'if (chosen.length >= 100000) break;',
     pattern: 'the cap holds',
   },
+  {
+    name: 'image-photo',
+    file: 'glasses/session.js',
+    from: 'enviarTurno(partesComQuadro(op.data, op.text));',
+    to: 'state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || \'image/jpeg\', data: op.data } });\n'
+      + '          enviarTurno([{ text: op.text }]);',
+    pattern: 'image: photo with text',
+  },
+  {
+    name: 'image-respond',
+    file: 'glasses/session.js',
+    from: 'enviarTurno(partesComQuadro(quadro.data, TEXTO_QUADRO));',
+    to: 'enviarTurno([{ text: TEXTO_QUADRO }]);',
+    pattern: 'image: frame then response.create',
+  },
+  {
+    name: 'image-video',
+    file: 'glasses/session.js',
+    from: 'state.gemini.sendRealtimeInput?.({ video: { mimeType: op.mime || \'image/jpeg\', data: op.data } });',
+    to: 'enviarTurno([{ text: \'sem video\' }]);',
+    pattern: 'image: a live frame without a question',
+  },
+  {
+    name: 'image-stale',
+    file: 'glasses/session.js',
+    from: 'if (now() - quadro.em > QUADRO_RECENTE_MS) return null;',
+    to: 'if (false) return null;',
+    pattern: 'image: a frame older than the window',
+  },
+  {
+    name: 'image-question',
+    file: 'glasses/session.js',
+    from: 'quadro ? partesComQuadro(quadro.data, op.text) : [{ text: op.text }]',
+    to: '[{ text: op.text }]',
+    pattern: 'image: a question just after a frame',
+  },
 ];
 
 let failed = 0;
