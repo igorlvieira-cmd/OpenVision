@@ -171,7 +171,9 @@ struct VoiceAgentView: View {
             )
         ) {
             Button("Confirmar") { Task { await JarvisPhoneCoordinator.shared.confirmPending() } }
-            Button("Cancelar", role: .cancel) {}
+            Button("Cancelar", role: .cancel) {
+                Task { await JarvisPhoneCoordinator.shared.cancelPending() }
+            }
         } message: {
             Text(jarvis.pendingPhone?.action == "call"
                  ? "O Jarvis quer fazer uma ligação. Só segue se você confirmar aqui."

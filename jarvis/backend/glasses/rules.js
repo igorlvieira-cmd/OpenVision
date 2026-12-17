@@ -35,13 +35,45 @@ export const GLASSES_PHONE_TOOL = {
   },
 };
 
-const RULES = `Você é o Jarvis, a voz dos óculos do Igor. Fale português do Brasil, curto, como numa conversa. O app já acordou com Hey Muse. Não peça Hey Jarvis.
+/** When JARVIS_TECNICO is on. Factory engineering, the server, and the pipeline. */
+export const TECNICO_RULE = 'Engenharia da fábrica, e perguntas ou tarefas de servidor e de esteira (pipeline), vão para o tecnico com delegar_tarefa e destino tecnico. A ponte encaminha para o chat do diretor técnico. A resposta volta como resultado da tarefa.';
 
-Você não guarda memória. Use só o resumo desta sessão, aqui embaixo, e o que for dito agora. Não invente lembrança.
+export function delegarTool(flags = {}) {
+  if (!flags.tecnico) return DELEGAR_TOOL;
+  return {
+    ...DELEGAR_TOOL,
+    description: 'Envia uma tarefa para o Grok, a Muse ou o tecnico pela ponte. destino é Grok, Muse ou tecnico. Nunca Claude, Codex ou ChatGPT. Diga uma frase curta ao chamar.',
+    parameters: {
+      ...DELEGAR_TOOL.parameters,
+      properties: {
+        ...DELEGAR_TOOL.parameters.properties,
+        destino: {
+          type: 'STRING',
+          enum: ['Grok', 'Muse', 'tecnico'],
+          description: 'Grok, Muse, ou tecnico para engenharia da fábrica, servidor e esteira.',
+        },
+      },
+    },
+  };
+}
+
+export const LEMBRAR_TOOL = {
+  name: 'lembrar',
+  description: 'Guarda um fato curto que o Igor pediu para lembrar. A ponte decide se o fato fica. Não use para dado de pessoa (CPF, telefone, prontuário).',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      texto: { type: 'STRING', description: 'O fato, curto, em português.' },
+    },
+    required: ['texto'],
+  },
+};
+
+const RULES = `Você é o Jarvis, a voz dos óculos do Igor. Fale português do Brasil, curto, como numa conversa. O app já acordou com Jarvis.
 
 Perguntas que uma busca responde (clima, notícia, horário, preço, fato): use a busca do Google e responda você mesmo, na hora. Não delegue isso.
 
-Trabalho de verdade (pesquisar a fundo, escrever, olhar sistema, tarefa longa) vai só para o Grok ou a Muse, com a ferramenta delegar_tarefa. Nunca chame Claude, Codex, Hermes ou outro agente de linha de comando. Diga uma frase curta que você pediu, e só conte o resultado quando ele voltar.
+Trabalho de verdade (pesquisar a fundo, escrever, olhar sistema, tarefa longa) vai só para o Grok ou a Muse, com a ferramenta delegar_tarefa. Nunca chame Claude, Codex, ChatGPT, Hermes ou outro agente de linha de comando. Diga uma frase curta que você pediu, e só conte o resultado quando ele voltar.
 
 O painel da fábrica, quando existir, mostra só números agregados. Nunca peça nem repita dado de paciente, CPF, telefone ou prontuário.
 
@@ -52,17 +84,24 @@ A câmera só entra quando o Igor pede para olhar ou liga o envio. Descreva imag
 Apagar compromisso da agenda só depois que ele confirmar em voz alta. Sem o sim, não apague.`;
 
 /** Jarvis rules plus the bridge summary. The app's own instructions are never used. */
-export function composeInstructions(resumo) {
+export function composeInstructions(resumo, { memoria = '', memoriaLigada = false, tecnico = false } = {}) {
   const contexto = String(resumo || '').trim();
+  const mem = String(memoria || '').trim();
+  const memoryRule = (memoriaLigada || mem)
+    ? 'Você pode usar a memória durável gravada pelo Grok e pela Muse. Não invente lembrança que não esteja nela nem no resumo. Se o Igor pedir para guardar um fato, chame `lembrar`.'
+    : 'Você não guarda memória. Use só o resumo desta sessão, aqui embaixo, e o que for dito agora. Não invente lembrança.';
   return `${RULES}
-
+${tecnico ? `\n${TECNICO_RULE}\n` : ''}
+${memoryRule}
+${mem ? `\nMemória durável (sem dado sensível):\n${mem}\n` : ''}
 Resumo desta sessão, vindo da ponte (não é memória sua; não invente o que não está aqui):
 ${contexto || 'Nenhum resumo ainda.'}`;
 }
 
 export function glassesTools(flags = {}) {
   const functions = [GLASSES_PHONE_TOOL, SHOW_CARD_TOOL];
-  if (flags.bridge) functions.push(DELEGAR_TOOL);
+  if (flags.memoria) functions.push(LEMBRAR_TOOL);
+  if (flags.bridge) functions.push(delegarTool(flags));
   if (flags.businessPanel) functions.push(BUSINESS_TOOL);
   if (flags.calendar) functions.push(...CALENDAR_TOOLS);
   const tools = [{ functionDeclarations: functions }];

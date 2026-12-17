@@ -2,7 +2,7 @@
 
 Voz em tempo real para os Meta glasses. O app abre um WebSocket no formato OpenAI Realtime. Este servidor traduz para o Gemini Live na nuvem (`gemini-3.8-live`, `pt-BR`).
 
-Não há cliente de PC, avatar, modelo local nem agente de linha de comando. Tarefa sai só para o Grok ou a Muse, pela ponte.
+Não há cliente de PC, avatar, modelo local nem agente de linha de comando. Tarefa sai para o Grok ou a Muse, pela ponte. Com `JARVIS_TECNICO=1`, engenharia da fábrica, servidor e esteira também vão para o `tecnico`, na mesma ponte.
 
 Código de origem: [Jarvis Live](https://github.com/samukbg/Jarvis-Live), commit `9828e280eed918ba6e1d275fc98e9331581dc5ff`, licença MIT (`LICENSE`, `NOTICE`).
 
@@ -25,6 +25,8 @@ JARVIS_WEB_SEARCH=1
 JARVIS_QUOTA_BACKOFF=1
 JARVIS_COST_GUARD=1
 JARVIS_CALENDAR=0
+JARVIS_MEMORIA=0
+JARVIS_TECNICO=0
 ```
 
 A agenda continua em 0 até o Google estar conectado. Apagar um compromisso só acontece depois do sim falado.

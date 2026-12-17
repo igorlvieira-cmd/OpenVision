@@ -276,14 +276,15 @@ struct AppSettings: Codable, Equatable {
 
     // MARK: - Voice Settings
 
-    /// Wake word phrase (default: "Ok Vision")
-    var wakeWord: String = "Ok Vision"
+    /// Wake word. The single word "Jarvis", also heard as "ei jarvis", "hey jarvis" and "ok jarvis".
+    /// "Ok Vision" and "Hey Vision" remain fallbacks in the recognizer.
+    var wakeWord: String = WakePhrases.primary
 
     /// Whether wake word detection is enabled (OpenClaw mode only)
     var wakeWordEnabled: Bool = true
 
     /// Keep the wake-word microphone session alive while the app is in the background.
-    /// Does not play silent audio. Default on so "hey Muse" still works after the phone locks.
+    /// Does not play silent audio. Default on so "Jarvis" still works after the phone locks.
     var keepWakeWordInBackground: Bool = true
 
     /// Play activation chime on wake word detection

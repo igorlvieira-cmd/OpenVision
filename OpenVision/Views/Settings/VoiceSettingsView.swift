@@ -65,7 +65,7 @@ struct VoiceSettingsView: View {
                 if settingsManager.settings.wakeWordEnabled {
                     Toggle(isOn: $settingsManager.settings.keepWakeWordInBackground) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Manter hey Muse no fundo")
+                            Text("Manter Jarvis no fundo")
                             Text("O microfone continua ativo com o app fechado. Não toca áudio silencioso.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
@@ -78,7 +78,7 @@ struct VoiceSettingsView: View {
                         Text("Wake Phrase")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("Ok Vision", text: $settingsManager.settings.wakeWord)
+                        TextField("Jarvis", text: $settingsManager.settings.wakeWord)
                             .autocorrectionDisabled()
                     }
                 }

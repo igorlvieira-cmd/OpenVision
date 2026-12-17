@@ -9,7 +9,7 @@ import UIKit
 /// Voice command service with wake word detection
 ///
 /// Features:
-/// - Wake word detection ("Ok Vision")
+/// - Wake word detection ("Jarvis")
 /// - Command capture after wake word
 /// - Silence detection to end command
 /// - Conversation mode (follow-ups without wake word)
@@ -119,7 +119,7 @@ final class VoiceCommandService: ObservableObject {
     private var heartbeat: Timer?
     private var errorStreak = 0
     private var lastErrorCode = 0
-    @Published private(set) var wakePulse = "hey Muse: parado · buffer —"
+    @Published private(set) var wakePulse = "Jarvis: parado · buffer —"
     private var wakeWordRestartScheduled = false
     private let minRestartInterval: TimeInterval = 0.6
 
@@ -158,7 +158,7 @@ final class VoiceCommandService: ObservableObject {
 
     /// Keeps the recognizer alive in the background. Apple ends an SFSpeech task after about a
     /// minute, and that end often never calls back once the app is suspended, so the engine
-    /// looks alive while "Hey Muse" is dead. Restart before the limit, and rebuild if buffers stop.
+    /// looks alive while "Jarvis" is dead. Restart before the limit, and rebuild if buffers stop.
     private func installHeartbeat() {
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.beatWakeWord() }
@@ -197,7 +197,7 @@ final class VoiceCommandService: ObservableObject {
         let buffers = bufferClock.last == .distantPast ? "—" : String(format: "%.0fs", bufferAge)
         let error = lastErrorCode == 0 ? "—" : "\(lastErrorCode)"
         let reason = WakeWordReactivationLog.shared.state.lastReason
-        wakePulse = "hey Muse: \(state) · reinícios \(WakeWordReactivationLog.shared.state.count) · há \(restartAgo) (\(reason.isEmpty ? "—" : reason)) · erro \(error) · buffer há \(buffers)"
+        wakePulse = "Jarvis: \(state) · reinícios \(WakeWordReactivationLog.shared.state.count) · há \(restartAgo) (\(reason.isEmpty ? "—" : reason)) · erro \(error) · buffer há \(buffers)"
     }
 
     /// Wire VAD events and load the model. The model load is async and may fail (no assets, older
@@ -437,7 +437,7 @@ final class VoiceCommandService: ObservableObject {
     func reactivateWakeWord(reason: String, rebuildEngine: Bool) {
         let background = UIApplication.shared.applicationState != .active
         if background && !SettingsManager.shared.settings.keepWakeWordInBackground {
-            print("[WakeWord] sem reativação (\(reason)) — hey Muse no fundo desligado")
+            print("[WakeWord] sem reativação (\(reason)) — Jarvis no fundo desligado")
             return
         }
         guard SettingsManager.shared.settings.wakeWordEnabled, !isSuspended else { return }
@@ -491,7 +491,7 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Prime the recognizer for the wake phrase and short-phrase detection. `contextualStrings`
-    /// biases recognition toward "Ok Vision", which is the single biggest factor in reliably
+    /// biases recognition toward "Jarvis", which is the single biggest factor in reliably
     /// hearing the wake word over the low-quality glasses Bluetooth-HFP mic (8 kHz). `.search`
     /// (short phrase) beats `.dictation` (long-form) for a quick wake word + command.
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
@@ -500,7 +500,7 @@ final class VoiceCommandService: ObservableObject {
         if speechRecognizer?.supportsOnDeviceRecognition == true {
             request.requiresOnDeviceRecognition = true
         }
-        var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision"]
+        var phrases = WakePhrases.contextualHints
         if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
         request.contextualStrings = phrases
     }
@@ -751,20 +751,14 @@ final class VoiceCommandService: ObservableObject {
         switch state {
         case .idle:
             currentTranscription = transcription
-            // Check for wake word
-            if detectWakeWord(in: transcription) {
+            // Check for wake word. A lone "jarvis" needs the start of this utterance or a pause.
+            if detectWakeWord(in: transcription, segments: wakeSegments(from: result)) {
                 handleWakeWordDetected()
             }
 
         case .listening, .conversationMode:
-            // Strip wake word from transcription (like xmeta does)
-            var command = transcription
-            for ww in [wakeWord.lowercased(), "ok vision", "okay vision", "hey vision", "hi vision"] {
-                if let range = command.lowercased().range(of: ww) {
-                    command = String(command[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    break
-                }
-            }
+            // Strip a leading wake word. A later "jarvis" inside the command stays.
+            let command = WakePhrases.stripLeading(transcription, custom: wakeWord)
             currentTranscription = command
 
             // Mark that user has started speaking
@@ -790,7 +784,8 @@ final class VoiceCommandService: ObservableObject {
             // barge-in: halt everything and go quiet. Critically, reset recognition to clear the
             // buffer — the transcript still starts with "ok vision", so without a reset it would
             // re-match this branch on every partial result and churn listening/processing forever.
-            if allowInterrupt && isStopPhrase(transcription) {
+            let segments = wakeSegments(from: result)
+            if allowInterrupt && isStopPhrase(transcription, segments: segments) {
                 print("[VoiceCommand] Stop phrase during TTS — halting")
                 onStopCommand?()
                 currentTranscription = ""
@@ -808,7 +803,7 @@ final class VoiceCommandService: ObservableObject {
             // preamble ("hey, ...ok vision, new question"): the log showed eight detections, all
             // dropped. isBargeInPaused is true exactly while either engine is audible, so it is
             // the precise boundary between the two regimes.
-            if allowInterrupt && detectWakeWord(in: transcription, bypassCooldown: true)
+            if allowInterrupt && detectWakeWord(in: transcription, segments: segments, bypassCooldown: true)
                 && (wakeWordAtStart(transcription) || !isBargeInPaused) {
                 // A BARE "Ok Vision" with nothing after it, mid-reply, is almost always the mic
                 // hallucinating the wake word from the reply audio the speaker is playing (echo) —
@@ -816,7 +811,7 @@ final class VoiceCommandService: ObservableObject {
                 // about Mars?"). Require that command; otherwise ignore and let the reply finish.
                 // (To simply silence a reply, "Ok Vision stop" is handled by the stop-phrase branch
                 // above.)
-                let command = extractCommandAfterWakeWord(transcription)
+                let command = extractCommandAfterWakeWord(transcription, segments: segments)
                 guard !command.isEmpty else { return }
 
                 print("[VoiceCommand] Wake word + command during TTS - interrupting: '\(command)'")
@@ -852,8 +847,8 @@ final class VoiceCommandService: ObservableObject {
     /// a stop word. Requiring the wake word means the TTS reply's own words (which the mic hears
     /// through the glasses) can't false-trigger a stop. Excludes "stop video/stream" — that's a
     /// live-video command handled elsewhere.
-    private func isStopPhrase(_ text: String) -> Bool {
-        guard detectWakeWord(in: text, bypassCooldown: true) else { return false }
+    private func isStopPhrase(_ text: String, segments: [WakeSegment] = []) -> Bool {
+        guard detectWakeWord(in: text, segments: segments, bypassCooldown: true) else { return false }
         let lower = text.lowercased()
         if lower.contains("video") || lower.contains("stream") { return false }
         let stopWords = ["stop", "be quiet", "shut up", "silence", "quiet", "enough", "cancel"]
@@ -865,50 +860,21 @@ final class VoiceCommandService: ObservableObject {
     /// transcription can incidentally contain a "…vision…" buried mid-sentence; requiring the wake
     /// word up front rejects those phantoms while still catching a real interrupt.
     private func wakeWordAtStart(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        let variations = [
-            wakeWord.lowercased(),
-            "ok vision", "okay vision", "o.k. vision", "o k vision",
-            "hey vision", "hi vision",
-            "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
-        ]
-        for v in variations {
-            if let r = lower.range(of: v) {
-                // Characters of speech before the wake word. A little leeway ("uh, ok vision")
-                // is fine; a whole sentence in front of it means it's echo, not a barge-in.
-                if lower.distance(from: lower.startIndex, to: r.lowerBound) <= 12 { return true }
-            }
+        WakePhrases.isAtStart(text, custom: wakeWord)
+    }
+
+    /// Word timing from Apple Speech, so a lone "jarvis" can require a pause before it.
+    private func wakeSegments(from result: SFSpeechRecognitionResult) -> [WakeSegment] {
+        result.bestTranscription.segments.map {
+            WakeSegment(text: $0.substring, timestamp: $0.timestamp, duration: $0.duration)
         }
-        return false
     }
 
     /// Detect wake word in transcription
-    private func detectWakeWord(in text: String, bypassCooldown: Bool = false) -> Bool {
+    private func detectWakeWord(in text: String, segments: [WakeSegment] = [], bypassCooldown: Bool = false) -> Bool {
         guard bypassCooldown || !wakeWordCooldownActive else { return false }
 
-        let lowercased = text.lowercased()
-        let wakeWordLower = wakeWord.lowercased()
-
-        // Check for exact match or common variations/misrecognitions
-        let variations = [
-            wakeWordLower,
-            // OK Vision variants (most reliable)
-            "ok vision",
-            "okay vision",
-            "o.k. vision",
-            "o k vision",
-            // Ok Vision variants
-            "hey vision",
-            "hi vision",
-            // Common misrecognitions
-            "a vision",
-            "heavy vision",
-            "have vision",
-            "obey vision",
-            "oak vision"
-        ]
-
-        let detected = variations.contains { lowercased.contains($0) }
+        let detected = WakePhrases.matches(text, custom: wakeWord, segments: segments)
         if detected {
             print("[VoiceCommand] Detected wake word in: '\(text)'")
         }
@@ -916,25 +882,8 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Extract command text after wake word
-    private func extractCommandAfterWakeWord(_ text: String) -> String {
-        let lowercased = text.lowercased()
-        let wakeWordLower = wakeWord.lowercased()
-
-        let variations = [
-            wakeWordLower,
-            "ok vision", "okay vision", "o.k. vision", "o k vision",
-            "hey vision", "hi vision",
-            "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
-        ]
-
-        for variation in variations {
-            if let range = lowercased.range(of: variation) {
-                let afterWakeWord = String(text[range.upperBound...])
-                    .trimmingCharacters(in: .whitespaces)
-                return afterWakeWord
-            }
-        }
-        return ""
+    private func extractCommandAfterWakeWord(_ text: String, segments: [WakeSegment] = []) -> String {
+        WakePhrases.commandAfterWake(text, custom: wakeWord, segments: segments)
     }
 
     /// Same path as hearing the wake word. Used by the glasses capture button's short press.
@@ -971,15 +920,7 @@ final class VoiceCommandService: ObservableObject {
     /// Handle command complete
     private func handleCommandComplete(_ text: String) {
         // Remove wake word from beginning
-        var command = text
-        let wakeWordLower = wakeWord.lowercased()
-
-        for prefix in [wakeWordLower, "hey vision", "ok vision", "okay vision"] {
-            if command.lowercased().hasPrefix(prefix) {
-                command = String(command.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                break
-            }
-        }
+        let command = WakePhrases.stripLeading(text, custom: wakeWord)
 
         guard !command.isEmpty else { return }
 

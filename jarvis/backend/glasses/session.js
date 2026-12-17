@@ -5,6 +5,7 @@ import { TranscriptBuffer } from '../conversation/transcript.js';
 import { destinoCanonico, destinoPermitido } from './agentsGate.js';
 import { createBackoff } from './backoff.js';
 import { normalizeFlags } from './flags.js';
+import { formatMemory, selectMemory } from './memoria.js';
 import { screenAggregates } from './personalData.js';
 import {
   errorEvent,
@@ -54,6 +55,7 @@ export function createGlassesRealtimeSession(options) {
     pollMs: options.pollMs ?? 1000,
     phoneTimeoutMs: options.phoneTimeoutMs ?? 20_000,
     resumo: '',
+    memoriaTexto: '',
     gemini: null,
     connects: 0,
     connecting: false,
@@ -94,7 +96,11 @@ export function createGlassesRealtimeSession(options) {
             languageCode: 'pt-BR',
             voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
           },
-          systemInstruction: composeInstructions(state.resumo),
+          systemInstruction: composeInstructions(state.resumo, {
+            memoria: state.memoriaTexto,
+            memoriaLigada: flags.memoria,
+            tecnico: flags.tecnico === true && flags.bridge === true,
+          }),
           outputAudioTranscription: {},
           inputAudioTranscription: {},
           tools: glassesTools(flags),
@@ -159,6 +165,7 @@ export function createGlassesRealtimeSession(options) {
   async function handleTool(call) {
     const args = call?.args || {};
     if (call?.name === 'delegar_tarefa') return delegate(call, args);
+    if (call?.name === 'lembrar') return remember(call, args);
     if (call?.name === 'show_business_dashboard') return business(call);
     if (call?.name === 'show_card') return showCard(call, args);
     if (call?.name === 'phone_action') return phone(call, args);
@@ -172,13 +179,33 @@ export function createGlassesRealtimeSession(options) {
     toolReply(call, 'Não sei fazer isso daqui.');
   }
 
+  async function remember(call, args) {
+    if (!flags.memoria || !state.bridge) {
+      toolReply(call, 'A memória está desligada.');
+      return;
+    }
+    const texto = String(args.texto || '').trim();
+    if (!texto) {
+      toolReply(call, 'Não havia um fato para guardar.');
+      return;
+    }
+    try {
+      await state.bridge.remember({ texto, fonte: 'jarvis' });
+      toolReply(call, 'Pedi à ponte para guardar isso. Ela decide se fica.');
+    } catch (error) {
+      toolReply(call, `Não consegui guardar (${error.message}).`);
+    }
+  }
+
   async function delegate(call, args) {
     if (!flags.bridge || !state.bridge) {
       toolReply(call, 'A ponte está desligada. Não enviei a tarefa.');
       return;
     }
-    if (!destinoPermitido(args.destino)) {
-      toolReply(call, 'Só posso delegar para o Grok ou a Muse.');
+    if (!destinoPermitido(args.destino, flags)) {
+      toolReply(call, flags.tecnico
+        ? 'Só posso delegar para o Grok, a Muse ou o tecnico.'
+        : 'Só posso delegar para o Grok ou a Muse.');
       return;
     }
     const destino = destinoCanonico(args.destino);
@@ -307,6 +334,12 @@ export function createGlassesRealtimeSession(options) {
           const body = await state.bridge.context();
           state.resumo = String(body?.resumo || '');
         } catch { state.resumo = ''; }
+      }
+      if (flags.memoria && state.bridge) {
+        try {
+          const body = await state.bridge.memory();
+          state.memoriaTexto = formatMemory(selectMemory(body));
+        } catch { state.memoriaTexto = ''; }
       }
       if (state.createClient) await connectGemini();
       if (flags.bridge && state.pollMs > 0) state.timer = setInterval(() => { pollOnce(); }, state.pollMs);

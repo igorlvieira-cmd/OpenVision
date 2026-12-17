@@ -29,6 +29,8 @@ export function createApp(flags) {
       busca: flags.webSearch,
       cota: flags.quotaBackoff,
       limite: flags.costGuard,
+      memoria: flags.memoria,
+      tecnico: flags.tecnico,
     });
   });
   return app;
@@ -40,7 +42,7 @@ export async function listen(options = {}) {
   const app = createApp(flags);
   const server = http.createServer(app);
   const token = options.token ?? env.JARVIS_TOKEN ?? env.API_KEY ?? '';
-  const bridge = flags.bridge
+  const bridge = (flags.bridge || flags.memoria)
     ? (options.bridge || createBridgeClient({
       baseUrl: env.BRIDGE_URL,
       token: env.BRIDGE_TOKEN,
