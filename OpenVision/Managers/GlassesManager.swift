@@ -2,10 +2,9 @@
 // Singleton manager for Meta Ray-Ban glasses via DAT SDK 1.1.1
 //
 // A started DeviceSession stays up whenever glasses are registered and connected, with
-// MWDATInputs attached and no camera stream. Capture-button events then arrive without
-// the camera. Camera.photo (experimental) takes a still only when something asks for one,
-// and an explicit stream is still available from Settings. The kit has no audio-only
-// session; conversation audio is the iPhone's Bluetooth HFP route, owned by the voice layer.
+// MWDATInputs attached and no camera stream. The app cannot cancel system music on the
+// touchpad or the system capture photo. With Jarvis on, a short capture press and a
+// touchpad select open or close that conversation. Hold still takes a photo.
 
 import Foundation
 import SwiftUI
@@ -14,34 +13,6 @@ import OSLog
 import MWDATCore
 import MWDATCamera
 import MWDATInputs
-
-/// What a press on the glasses capture button should do in the assistant.
-/// Short press matches the wake word. Double press toggles the continuous
-/// audio conversation. Hold takes one still and sends it into that conversation.
-enum GlassesButtonGesture: Equatable, Sendable {
-    case shortPress
-    case doublePress
-    case hold
-}
-
-enum GlassesButtonAction: Equatable, Sendable {
-    case wake
-    case toggleContinuousConversation
-    case capturePhoto
-}
-
-enum GlassesButtonRouter {
-    static func action(for gesture: GlassesButtonGesture) -> GlassesButtonAction {
-        switch gesture {
-        case .shortPress:
-            return .wake
-        case .doublePress:
-            return .toggleContinuousConversation
-        case .hold:
-            return .capturePhoto
-        }
-    }
-}
 
 /// Manages Meta Ray-Ban glasses registration, the button session, and camera capture.
 @MainActor
@@ -72,6 +43,8 @@ final class GlassesManager: ObservableObject {
     @Published private(set) var sessionStateText = "ausente"
     @Published private(set) var inputsStateText = "ausente"
     @Published private(set) var lastInputText = "nenhum"
+    @Published private(set) var inputRecords: [GlassesInputRecord] = []
+    private var inputRing = GlassesInputRing()
 
     var inputDiagnostics: String {
         "sessão: \(sessionStateText) · inputs: \(inputsStateText) · último: \(lastInputText)"
@@ -554,33 +527,72 @@ final class GlassesManager: ObservableObject {
     }
 
     private func handleInput(_ event: InputEvent) {
-        lastInputText = String(describing: event)
-        let gesture: GlassesButtonGesture?
-        switch event {
-        case .capture(let press, source: _, timestampMs: _):
-            switch press {
-            case .shortPress:
-                gesture = .shortPress
-            case .doublePress:
-                gesture = .doublePress
-            case .hold:
-                gesture = .hold
-            }
-        case .button(let kind, source: _, timestampMs: _):
-            // Display glasses' action button has no press classification. Treat it as a wake.
-            switch kind {
-            case .action:
-                gesture = .shortPress
-            }
-        case .nav(direction: _, source: _, timestampMs: _),
-             .select(source: _, timestampMs: _),
-             .back(source: _, timestampMs: _),
-             .drag(action: _, x: _, y: _, dx: _, dy: _, source: _, timestampMs: _):
-            gesture = nil
-        }
-        guard let gesture else { return }
+        let noted = Self.describe(event)
+        recordInput(source: noted.source, type: noted.type)
+        lastInputText = "\(noted.source) · \(noted.type)"
+        guard let gesture = GlassesButtonRouter.gesture(for: noted.raw) else { return }
         print("[GlassesManager] Glasses gesture: \(gesture)")
         onCaptureGesture?(gesture)
+    }
+
+    private func recordInput(source: String, type: String) {
+        inputRing.append(source: source, type: type, at: Date())
+        inputRecords = inputRing.records
+    }
+
+    private struct InputNote {
+        var source: String
+        var type: String
+        var raw: GlassesRawInput
+    }
+
+    private static func describe(_ event: InputEvent) -> InputNote {
+        switch event {
+        case .capture(let press, source: let source, timestampMs: _):
+            let raw: GlassesRawInput
+            let type: String
+            switch press {
+            case .shortPress:
+                raw = .captureShort
+                type = "capture.shortPress"
+            case .doublePress:
+                raw = .captureDouble
+                type = "capture.doublePress"
+            case .hold:
+                raw = .captureHold
+                type = "capture.hold"
+            }
+            return InputNote(source: String(describing: source), type: type, raw: raw)
+        case .button(let kind, source: let source, timestampMs: _):
+            switch kind {
+            case .action:
+                return InputNote(
+                    source: String(describing: source),
+                    type: "button.action",
+                    raw: .actionButton
+                )
+            }
+        case .nav(let direction, source: let source, timestampMs: _):
+            return InputNote(
+                source: String(describing: source),
+                type: "nav.\(direction)",
+                raw: .touchpadNav
+            )
+        case .select(source: let source, timestampMs: _):
+            return InputNote(
+                source: String(describing: source),
+                type: "select",
+                raw: .touchpadSelect
+            )
+        case .back(source: let source, timestampMs: _):
+            return InputNote(source: String(describing: source), type: "back", raw: .touchpadBack)
+        case .drag(let action, x: _, y: _, dx: _, dy: _, source: let source, timestampMs: _):
+            return InputNote(
+                source: String(describing: source),
+                type: "drag.\(action)",
+                raw: .touchpadDrag
+            )
+        }
     }
 
     private func finishPhoto(_ wait: PhotoWait, data: Data?, camera cam: Camera) {

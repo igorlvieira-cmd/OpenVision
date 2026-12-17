@@ -2,13 +2,13 @@
 // Read-only panel for the ponte bridge: GET {host}/assistente/painel.
 //
 // The OpenAI base URL ends in /v1. Like /alerts, this endpoint lives at the host root
-// and uses the same Bearer token. The contract is v1: nothing is null. Missing text
-// decodes as "", missing numbers as -1, missing lists as []. Unknown keys are ignored.
+// and uses the same Bearer token. PainelQuadro.decode prefers abas_v2, then abas,
+// then the v1 fields. Missing text decodes as "", missing numbers as -1.
 
 import Foundation
 
 enum PainelFetchResult: Equatable {
-    case loaded(PainelSnapshot)
+    case loaded(PainelQuadro)
     case disabled
     case unauthorized
     case unavailable(String)
@@ -41,7 +41,7 @@ enum PainelService {
             switch code {
             case 200:
                 do {
-                    return .loaded(try PainelSnapshot.decode(data))
+                    return .loaded(try PainelQuadro.decode(data))
                 } catch {
                     return .unavailable("Resposta do painel ilegível")
                 }

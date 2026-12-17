@@ -10,6 +10,7 @@ struct GlassesSettingsView: View {
     @EnvironmentObject var glassesManager: GlassesManager
     @ObservedObject private var voice = VoiceCommandService.shared
     @ObservedObject private var metrics = MetricsCollector.shared
+    @ObservedObject private var wakeLog = WakeWordReactivationLog.shared
 
     // MARK: - State
 
@@ -28,12 +29,34 @@ struct GlassesSettingsView: View {
                     .font(.caption2)
                 Text(voice.wakePulse)
                     .font(.caption2)
+                Text(wakeLog.debugLine)
+                    .font(.caption2)
                 Text(metrics.latencyLine)
                     .font(.caption2)
                 Text(JarvisVision.costNote)
                     .font(.caption2)
             } header: {
                 Text("Diagnóstico")
+            }
+
+            Section {
+                if glassesManager.inputRecords.isEmpty {
+                    Text("Nenhum evento ainda.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(Array(glassesManager.inputRecords.reversed())) { record in
+                        Text("\(record.source) · \(record.type) · \(Self.hora(record.at))")
+                            .font(.caption2)
+                            .accessibilityLabel(
+                                "\(record.source), \(record.type), \(Self.hora(record.at))"
+                            )
+                    }
+                }
+            } header: {
+                Text("Eventos dos óculos")
+            } footer: {
+                Text("Até 50 eventos. Mostra o que chegou, para medir no aparelho.")
             }
 
             // Registration Section
@@ -189,7 +212,7 @@ struct GlassesSettingsView: View {
                 } header: {
                     Text("Camera Controls")
                 } footer: {
-                    Text("The camera does not stream on its own. Short-press the glasses button to start listening. Double-press to enter or leave the continuous conversation (audio only, over Bluetooth). Hold the button to take one photo and send it to the assistant. Capture Photo does the same still without a video stream.")
+                    Text(Self.botoesNota)
                 }
             }
 
@@ -239,6 +262,24 @@ struct GlassesSettingsView: View {
             }
         }
     }
+
+    private static let botoesNota = """
+    O app não impede o que o sistema faz: o touchpad segue na música e o botão de \
+    captura pode tirar a foto do sistema. Com o Jarvis ligado, o toque curto do botão \
+    de captura e o toque duplo no touchpad abrem ou fecham a conversa, quando o evento \
+    chega. Segurar o botão de captura tira a foto.
+    """
+
+    private static func hora(_ date: Date) -> String {
+        horaFormato.string(from: date)
+    }
+
+    private static let horaFormato: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "pt_BR")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
 
     // MARK: - Methods
 

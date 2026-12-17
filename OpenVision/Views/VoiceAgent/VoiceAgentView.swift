@@ -358,6 +358,13 @@ struct VoiceAgentView: View {
         }
     }
 
+    private var glassesExitHint: String {
+        if settingsManager.settings.jarvisEnabled {
+            return "Toque curto no botão de captura, ou toque duplo no touchpad, para sair."
+        }
+        return "Double-press the glasses button to exit"
+    }
+
     private var centerContent: some View {
         VStack(spacing: 28) {
             // Heading / status prompt
@@ -367,7 +374,7 @@ struct VoiceAgentView: View {
                         Text(settingsManager.settings.backendDisplayName)
                             .font(.headline)
                             .foregroundColor(Theme.heading)
-                        Text("Double-press the glasses button to exit")
+                        Text(glassesExitHint)
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
