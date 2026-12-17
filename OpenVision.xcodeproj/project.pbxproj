@@ -19,6 +19,8 @@
 		1339DF5D7DB28F0048D95846 /* WebSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44D24962AB43639AF3B59662 /* WebSearchService.swift */; };
 		26E90C3AF718BE59C283A4B5 /* BridgeAlertsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D8FB29E607AD48B17293A4 /* BridgeAlertsService.swift */; };
 		B9D2F5C380A147E26B1C3D4E /* PainelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8C1E4B27F9036D15A0B2C3D /* PainelService.swift */; };
+		C4E8A1B27D6F4903A5C8E2B1 /* PainelQuadro.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F9B2C38E705014B6D9F3C2 /* PainelQuadro.swift */; };
+		E6A0C3D49F816125C7E0A4D3 /* GlassesInputMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7B1D4E50A927236D8F1B5E4 /* GlassesInputMap.swift */; };
 		D1F4B7E5A2C369047D3E5F60 /* PainelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0E3A6D491B258F37C2D4E5F /* PainelView.swift */; };
 		04C7EA18D5F69C37A0618293 /* PainelDecodingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3B6D907C4E58B269F507182 /* PainelDecodingTests.swift */; };
 		186FD72F369F1962B15EB858 /* OpenClawService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C539AB340611B1A6CCC50F17 /* OpenClawService.swift */; };
@@ -198,6 +200,8 @@
 		44D24962AB43639AF3B59662 /* WebSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSearchService.swift; sourceTree = "<group>"; };
 		15D8FB29E607AD48B17293A4 /* BridgeAlertsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeAlertsService.swift; sourceTree = "<group>"; };
 		A8C1E4B27F9036D15A0B2C3D /* PainelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PainelService.swift; sourceTree = "<group>"; };
+		D5F9B2C38E705014B6D9F3C2 /* PainelQuadro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PainelQuadro.swift; sourceTree = "<group>"; };
+		F7B1D4E50A927236D8F1B5E4 /* GlassesInputMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesInputMap.swift; sourceTree = "<group>"; };
 		C0E3A6D491B258F37C2D4E5F /* PainelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PainelView.swift; sourceTree = "<group>"; };
 		F3B6D907C4E58B269F507182 /* PainelDecodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PainelDecodingTests.swift; sourceTree = "<group>"; };
 		45142B60B3D9295D07A3107F /* PomodoroTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PomodoroTool.swift; sourceTree = "<group>"; };
@@ -491,6 +495,7 @@
 			children = (
 				15D8FB29E607AD48B17293A4 /* BridgeAlertsService.swift */,
 				A8C1E4B27F9036D15A0B2C3D /* PainelService.swift */,
+				D5F9B2C38E705014B6D9F3C2 /* PainelQuadro.swift */,
 				D44E55F66778899AABBCCDDE /* PushRegistration.swift */,
 				44D24962AB43639AF3B59662 /* WebSearchService.swift */,
 			);
@@ -679,6 +684,7 @@
 			children = (
 				9BCCC84E6880175BD83F37FD /* ConversationManager.swift */,
 				8DD25C635E9A37E7D6CA7677 /* GlassesManager.swift */,
+				F7B1D4E50A927236D8F1B5E4 /* GlassesInputMap.swift */,
 				ADC230E2AE44E5132DC5AB01 /* SettingsManager.swift */,
 				B50F1F8FB3F5F4D700EA591B /* SettingsSecrets.swift */,
 			);
@@ -1092,6 +1098,8 @@
 				1339DF5D7DB28F0048D95846 /* WebSearchService.swift in Sources */,
 				26E90C3AF718BE59C283A4B5 /* BridgeAlertsService.swift in Sources */,
 				B9D2F5C380A147E26B1C3D4E /* PainelService.swift in Sources */,
+				C4E8A1B27D6F4903A5C8E2B1 /* PainelQuadro.swift in Sources */,
+				E6A0C3D49F816125C7E0A4D3 /* GlassesInputMap.swift in Sources */,
 				D1F4B7E5A2C369047D3E5F60 /* PainelView.swift in Sources */,
 				53B484EF0A2017B9718AC548 /* WebSearchSettingsView.swift in Sources */,
 			);
@@ -1188,7 +1196,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				INFOPLIST_FILE = OpenVision/Resources/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 2.15.0;
+				MARKETING_VERSION = 2.16.0;
 				META_APP_ID = "${META_APP_ID}";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -1308,7 +1316,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				INFOPLIST_FILE = OpenVision/Resources/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 2.15.0;
+				MARKETING_VERSION = 2.16.0;
 				META_APP_ID = "${META_APP_ID}";
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;

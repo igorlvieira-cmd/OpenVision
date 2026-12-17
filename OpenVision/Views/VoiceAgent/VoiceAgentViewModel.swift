@@ -1212,29 +1212,29 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Live Video Mode
 
-    /// Glasses capture button. Short press wakes. Double press enters or leaves the
-    /// audio conversation. Hold takes one photo. The DAT stream does not have to be running.
+    /// Glasses input. With Jarvis on, capture short-press and touchpad select open or
+    /// close that conversation. Hold still takes a photo. Jarvis off keeps the wake.
     private func handleGlassesGesture(_ gesture: GlassesButtonGesture) {
-        switch GlassesButtonRouter.action(for: gesture) {
+        let jarvis = settingsManager.settings.jarvisEnabled
+        guard let action = GlassesButtonRouter.action(for: gesture, jarvisEnabled: jarvis) else {
+            return
+        }
+        switch action {
         case .wake:
-            // A short press is the only gesture that cuts speech already in progress.
-            // A newly arrived bridge alert never does this.
             bridgeAlertSpeaker.stop()
             alertSpeechQueue.interrupt()
             if isContinuousConversation {
-                // Already listening through the realtime session. A short press cuts off
-                // the reply so the wearer can talk, the same way the wake word does.
-                print("[VoiceAgent] Glasses short press — interrupt conversation")
+                print("[VoiceAgent] Glasses wake — interrupt conversation")
                 audioPlayback.stop()
                 soundService.playWakeWordSound()
                 Task { await activeLiveService?.interruptOutput() }
                 agentState = .conversation
             } else {
-                print("[VoiceAgent] Glasses short press — wake")
+                print("[VoiceAgent] Glasses wake")
                 voiceCommandService.simulateWakeWord()
             }
-        case .toggleContinuousConversation:
-            print("[VoiceAgent] Glasses double press — toggle conversation")
+        case .toggleContinuousConversation, .toggleJarvisConversation:
+            print("[VoiceAgent] Glasses toggle conversation (jarvis \(jarvis))")
             Task { await toggleContinuousConversation() }
         case .capturePhoto:
             print("[VoiceAgent] Glasses hold — photo")

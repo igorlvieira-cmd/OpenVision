@@ -98,6 +98,116 @@ final class PainelDecodingTests: XCTestCase {
         XCTAssertEqual(url?.absoluteString, "https://ponte.caedr.ai/assistente/painel")
     }
 
+    func testAbasV2WinsOverAbasAndAntigo() throws {
+        let quadro = try PainelQuadro.decode(Self.v2OverLegacy)
+        XCTAssertEqual(quadro.origem, .v2)
+        XCTAssertEqual(quadro.versao, 2)
+        XCTAssertEqual(quadro.resumoFalado, "Responda a pergunta do Siclo.")
+        XCTAssertEqual(quadro.precisaDeVoce.first?.linha, "Pergunta do Siclo · há 6 min")
+        let cards = quadro.aba("fabrica")?.blocos.first { $0.id == "cards_hoje" }
+        XCTAssertEqual(cards?.valor, "27")
+        XCTAssertEqual(cards?.numero, "27 cards")
+        XCTAssertEqual(cards?.horaFonte, "às 23:00")
+        XCTAssertEqual(quadro.abas.map(\.id), ["agora", "fabrica", "upa", "pessoal_sms"])
+        XCTAssertFalse(quadro.precisaDeVoce.contains { $0.resumo == "nao usar" })
+    }
+
+    func testFallbackAbasMergesPessoalAndSMS() throws {
+        let quadro = try PainelQuadro.decode(Self.abasOnly)
+        XCTAssertEqual(quadro.origem, .abas)
+        let cards = quadro.aba("fabrica")?.blocos.first { $0.id == "cards_hoje" }
+        XCTAssertEqual(cards?.valor, "27")
+        let pessoal = quadro.aba("pessoal_sms")
+        XCTAssertEqual(pessoal?.titulo, "Pessoal e SMS")
+        let titulos = Set(pessoal?.blocos.map(\.titulo) ?? [])
+        XCTAssertTrue(titulos.contains("Saldo"))
+        XCTAssertTrue(titulos.contains("SMS não lidos"))
+        let saldo = pessoal?.blocos.first { $0.titulo == "Saldo" }
+        XCTAssertEqual(saldo?.sensivel, true)
+        XCTAssertEqual(saldo?.valor, "10")
+        XCTAssertFalse(quadro.precisaDeVoce.contains { $0.resumo == "nao usar" })
+        XCTAssertNil(quadro.aba("fabrica")?.blocos.first { $0.id == "fila_do_dono" })
+    }
+
+    func testFallbackAntigoBuildsFabricaAndPerguntas() throws {
+        let quadro = try PainelQuadro.decode(Self.fullSample)
+        XCTAssertEqual(quadro.origem, .antigo)
+        XCTAssertEqual(quadro.precisaDeVoce.first?.resumo, "Pode seguir?")
+        XCTAssertEqual(quadro.precisaDeVoce.first?.linha, "Pode seguir?")
+        XCTAssertEqual(quadro.precisaDeVoce.first?.link, "https://ponte.caedr.ai/p/1")
+        let fila = quadro.aba("fabrica")?.blocos.first { $0.id == "fila_do_dono" }
+        XCTAssertEqual(fila?.valor, "2")
+        XCTAssertEqual(fila?.comparacao, "motor ligado")
+        XCTAssertEqual(quadro.aba("upa")?.estado, .vazio)
+        XCTAssertEqual(quadro.aba("upa")?.blocos.first?.textoEstado, "Sem dados da UPA.")
+        let textos = quadro.aba("pessoal_sms")?.blocos.flatMap(\.itens).map(\.texto) ?? []
+        XCTAssertTrue(textos.contains("olá"))
+        let titulos = ["Agora", "Fábrica", "UPA", "Pessoal e SMS"]
+        XCTAssertEqual(quadro.abas.map(\.titulo), titulos)
+    }
+
+    func testVelhoWhenIdadePassesOneHour() throws {
+        let quadro = try PainelQuadro.decode(Self.velhoSample)
+        let antigo = quadro.aba("upa")?.blocos.first { $0.id == "a" }
+        let fresco = quadro.aba("upa")?.blocos.first { $0.id == "b" }
+        XCTAssertEqual(antigo?.estado, .velho)
+        XCTAssertEqual(antigo?.valor, "14")
+        XCTAssertEqual(antigo?.textoEstado, "Dados com mais de 1 h")
+        let rotulo = antigo?.rotuloAcessivel(revelado: true) ?? ""
+        XCTAssertTrue(rotulo.contains("14"))
+        XCTAssertTrue(rotulo.contains("Dados com mais de 1 h"))
+        XCTAssertEqual(fresco?.estado, .ok)
+        let frescoRotulo = fresco?.rotuloAcessivel(revelado: true) ?? ""
+        XCTAssertFalse(frescoRotulo.contains("Dados com mais de 1 h"))
+    }
+
+    func testVazioKeepsTextoEstado() throws {
+        let quadro = try PainelQuadro.decode(Self.vazioSample)
+        let bloco = quadro.aba("upa")?.blocos.first { $0.id == "u" }
+        XCTAssertEqual(bloco?.estado, .vazio)
+        XCTAssertEqual(bloco?.textoEstado, "Sem dados da UPA desde 12:50")
+        XCTAssertEqual(bloco?.temValor, false)
+    }
+
+    func testErroKeepsTextoEstado() throws {
+        let quadro = try PainelQuadro.decode(Self.erroSample)
+        let bloco = quadro.aba("fabrica")?.blocos.first { $0.id == "g" }
+        XCTAssertEqual(bloco?.estado, .erro)
+        XCTAssertEqual(bloco?.valor, "27")
+        let texto = "Sem conexão com a ponte. Mostrando a leitura de 22:40."
+        XCTAssertEqual(bloco?.textoEstado, texto)
+    }
+
+    func testSensivelHidesValueUntilReveal() throws {
+        let quadro = try PainelQuadro.decode(Self.sensivelSample)
+        let saldo = quadro.aba("pessoal_sms")?.blocos.first { $0.id == "saldo" }
+        let sms = quadro.aba("pessoal_sms")?.blocos.first { $0.id == "sms" }
+        XCTAssertEqual(saldo?.sensivel, true)
+        XCTAssertEqual(sms?.sensivel, false)
+        XCTAssertEqual(saldo?.rotuloAcessivel(revelado: false), "Saldo pessoal, valor oculto")
+        let aberto = saldo?.rotuloAcessivel(revelado: true) ?? ""
+        XCTAssertTrue(aberto.contains("1280"))
+        XCTAssertFalse(saldo?.rotuloAcessivel(revelado: false).contains("1280") == true)
+    }
+
+    func testExemploPreviewMatchesContract() {
+        let quadro = PainelQuadro.exemplo
+        XCTAssertEqual(quadro.origem, .v2)
+        XCTAssertEqual(quadro.precisaDeVoce.first?.linha, "Pergunta do Siclo · há 6 min")
+        let cards = quadro.aba("fabrica")?.blocos.first { $0.id == "cards_hoje" }
+        XCTAssertEqual(cards?.valor, "27")
+        XCTAssertEqual(cards?.horaFonte, "às 23:00")
+        XCTAssertEqual(cards?.comparacao, "ontem 0 · última hora 2")
+        let upa = quadro.aba("upa")?.blocos.first { $0.id == "atendimentos" }
+        XCTAssertEqual(upa?.estado, .velho)
+        XCTAssertEqual(upa?.valor, "14")
+        XCTAssertEqual(upa?.textoEstado, "Dados de 11:23 (há 11 h)")
+        let saldo = quadro.aba("pessoal_sms")?.blocos.first { $0.id == "saldo" }
+        XCTAssertEqual(saldo?.sensivel, true)
+        let oculto = saldo?.rotuloAcessivel(revelado: false) ?? ""
+        XCTAssertFalse(oculto.contains("1280"))
+    }
+
     private static let fullSample = """
     {
       "versao": 1,
@@ -134,6 +244,182 @@ final class PainelDecodingTests: XCTestCase {
         "opcoes": ["sim", "não"],
         "link": "https://ponte.caedr.ai/p/1"
       }]
+    }
+    """.data(using: .utf8)!
+
+    private static let v2OverLegacy = """
+    {
+      "versao": 1,
+      "fabrica": { "resumo": { "fila_do_dono": 99 } },
+      "perguntas": [{ "curta": "nao usar" }],
+      "abas": {
+        "fabrica": {
+          "blocos": [{ "id": "cards_hoje", "titulo": "Errado", "valor": "1" }]
+        }
+      },
+      "abas_v2": {
+        "versao": 2,
+        "gerado_em": "2026-12-16T23:04:00-03:00",
+        "resumo_falado": "Responda a pergunta do Siclo.",
+        "precisa_de_voce": [{
+          "id": "1070",
+          "tipo": "pergunta",
+          "produto": "siclo",
+          "resumo": "Pergunta do Siclo",
+          "desde": "2026-12-16T22:58:00-03:00",
+          "idade_s": 360
+        }],
+        "abas": [{
+          "id": "fabrica",
+          "blocos": [{
+            "id": "cards_hoje",
+            "titulo": "Cards integrados hoje",
+            "valor": "27",
+            "unidade": "cards",
+            "comparacao": "ontem 0 · última hora 2",
+            "fonte": "fab eventos",
+            "fonte_em": "2026-12-16T23:00:00-03:00",
+            "idade_s": 60,
+            "estado": "ok"
+          }]
+        }]
+      }
+    }
+    """.data(using: .utf8)!
+
+    private static let abasOnly = """
+    {
+      "perguntas": [{ "curta": "nao usar" }],
+      "fabrica": { "resumo": { "fila_do_dono": 99 } },
+      "abas": {
+        "fabrica": {
+          "blocos": [{
+            "id": "cards_hoje",
+            "titulo": "Cards integrados hoje",
+            "valor": "27",
+            "idade_s": 30,
+            "estado": "ok"
+          }]
+        },
+        "pessoal": {
+          "blocos": [{
+            "id": "saldo",
+            "titulo": "Saldo",
+            "valor": "10",
+            "sensivel": true,
+            "idade_s": 10,
+            "estado": "ok"
+          }]
+        },
+        "sms": {
+          "blocos": [{
+            "id": "sms",
+            "titulo": "SMS não lidos",
+            "valor": "4",
+            "idade_s": 10,
+            "estado": "ok"
+          }]
+        },
+        "upa": {
+          "estado": "vazio",
+          "blocos": [{
+            "id": "upa",
+            "titulo": "UPA",
+            "estado": "vazio",
+            "texto_estado": "Sem dados da UPA desde 12:50",
+            "valor": ""
+          }]
+        }
+      }
+    }
+    """.data(using: .utf8)!
+
+    private static let velhoSample = """
+    {
+      "abas_v2": {
+        "abas": [{
+          "id": "upa",
+          "blocos": [
+            {
+              "id": "a",
+              "titulo": "Atendimentos",
+              "valor": "14",
+              "idade_s": 3601,
+              "estado": "ok"
+            },
+            {
+              "id": "b",
+              "titulo": "Limite",
+              "valor": "8",
+              "idade_s": 3600,
+              "estado": "ok"
+            }
+          ]
+        }]
+      }
+    }
+    """.data(using: .utf8)!
+
+    private static let vazioSample = """
+    {
+      "abas_v2": {
+        "abas": [{
+          "id": "upa",
+          "estado": "vazio",
+          "blocos": [{
+            "id": "u",
+            "titulo": "UPA",
+            "valor": "",
+            "estado": "vazio",
+            "texto_estado": "Sem dados da UPA desde 12:50",
+            "idade_s": 99999
+          }]
+        }]
+      }
+    }
+    """.data(using: .utf8)!
+
+    private static let erroSample = """
+    {
+      "abas_v2": {
+        "abas": [{
+          "id": "fabrica",
+          "estado": "erro",
+          "blocos": [{
+            "id": "g",
+            "titulo": "Cards integrados hoje",
+            "valor": "27",
+            "estado": "erro",
+            "texto_estado": "Sem conexão com a ponte. Mostrando a leitura de 22:40.",
+            "idade_s": 10
+          }]
+        }]
+      }
+    }
+    """.data(using: .utf8)!
+
+    private static let sensivelSample = """
+    {
+      "abas_v2": {
+        "abas": [{
+          "id": "pessoal_sms",
+          "blocos": [
+            {
+              "id": "saldo",
+              "titulo": "Saldo pessoal",
+              "valor": "1280",
+              "unidade": "reais",
+              "sensivel": true
+            },
+            {
+              "id": "sms",
+              "titulo": "SMS",
+              "valor": "4",
+              "sensivel": false
+            }
+          ]
+        }]
+      }
     }
     """.data(using: .utf8)!
 }

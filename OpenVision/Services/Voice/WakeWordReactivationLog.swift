@@ -1,6 +1,6 @@
 // OpenVision - WakeWordReactivationLog.swift
 // Count of times the wake-word mic was brought back, so background keep-alive
-// can be measured on the Painel and in Voice settings.
+// can be measured in Glasses settings and in Voice settings.
 
 import Foundation
 

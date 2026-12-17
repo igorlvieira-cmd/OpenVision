@@ -11,21 +11,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Jarvis sees the photo in the same turn.** A glasses photo that comes with a question is one Gemini turn: the JPEG and the text together. A live frame with no question still goes out as video and is kept for 10 seconds. A following `response.create`, or a question inside that window, sends that frame again with the text. An older frame is left out, so the model is not asked to describe a picture that is no longer in the turn.
 - **Jarvis on the glasses** calls the factory panel for cards, laudos, queue, cost and fronts when that switch is on. It only says it delegated after `delegar_tarefa`. An audit of patient data may be delegated; the data itself is not spoken. A vague request gets a short question first. The clock is America/Bahia, and a sha or number from memory is read exactly.
 
+## [2.16.0] - 2026-12-17
+
 ### Added
+- **Painel com abas.** `GET /assistente/painel` prefere `abas_v2`. Sem ele, usa `abas`
+  (fábrica, pessoal, UPA, SMS). Sem os dois, usa o formato antigo. Barra fixa
+  "Precisa de você: N" (vazia: "Nada espera você."). Abas Agora, Fábrica, UPA,
+  Pessoal e SMS. Cada bloco é um cartão com título, número, comparação e hora
+  da fonte ("às 23:00"). Dado velho (mais de 1 h) fica em âmbar e o número
+  continua visível. Vazio e erro mostram a frase da ponte. Alerta em vermelho.
+  Valor sensível fica oculto até o toque. Atualiza a cada 15 s e ao puxar.
+  A prévia SwiftUI usa dados de exemplo e marca "Exemplo".
+- **Eventos dos óculos.** Os últimos 50 eventos (fonte, tipo, hora) aparecem
+  em Ajustes → Óculos, para medir no aparelho se o toque chegou.
 - **Jarvis** is the wake word (one word). `ei jarvis`, `hey jarvis` and `ok jarvis` also count. A lone "jarvis" wakes only at the start of an utterance, or after a short pause when the recognizer reports word timing. `Ok Vision` and `Hey Vision` still wake the app.
 - **Jarvis memory** (`JARVIS_MEMORIA`, off by default) reads `GET /v1/memoria` from the bridge at session start and can ask the bridge to keep a fact with `lembrar`. Sensitive items stay out of the prompt.
 - **Diretor técnico** (`JARVIS_TECNICO`, off by default). With the bridge on, Jarvis can delegate factory engineering, server and pipeline tasks to `tecnico`. The bridge forwards that to the technician's chat and the answer returns as a task result.
 - **Jarvis nos óculos (desligado por padrão).** Em Ajustes → Jarvis dá para apontar a conversa contínua para um servidor Jarvis (WebSocket no formato OpenAI Realtime) com endereço e token próprios. A ponte atual continua sendo o padrão. Com o interruptor ligado, o microfone segue aberto enquanto o Jarvis fala (para cortar a resposta), a câmera só sobe se o interruptor de visão estiver ligado (no máximo 1 foto por segundo, reduzida; o aviso de cota fica em Diagnóstico), e a tela Ao vivo mostra a transcrição, as tarefas e os cartões. Abrir app ou link, navegação, lembrete e ler a área de transferência acontecem na hora. Mensagem e ligação pedem confirmação no iPhone. O servidor vendored está em `jarvis/` (ver `jarvis/README.md`).
 
 ### Changed
+- **Botões dos óculos com o Jarvis ligado.** O toque curto do botão de captura
+  e o select do touchpad (toque duplo) abrem ou fecham a conversa do Jarvis.
+  Segurar o botão de captura continua tirando a foto. Sem o Jarvis, o toque
+  curto segue acordando. A interface não diz que a música para: o app não
+  impede a ação de sistema.
+- **Linha de depuração do Jarvis** saiu do rodapé do Painel e ficou em Ajustes → Óculos, junto da que já estava em Voz.
+- **Versão 2.16.0.**
 - **Meta DAT SDK 0.9.0 → 1.1.1** (tag `1.1.1`, release commit `09602d1`, 9 Dec 2026). Package URL is now `github.com/meta/meta-wearables-dat-ios`. Adds `MWDATInputs`.
 - **Glasses button, without the camera streaming.** Short press starts listening, the same as the wake word. Double press enters or leaves the continuous conversation. Hold takes one photo.
 - **Continuous conversation is audio only.** It uses the existing realtime websocket (`wss://` + the OpenAI base URL + `/realtime`, so the ponte at `https://ponte.caedr.ai/v1` becomes `wss://ponte.caedr.ai/v1/realtime`). Mic and speaker are the iPhone's Bluetooth HFP link to the glasses. The kit still has no audio-only session. The camera does not stream in this mode.
 - **Photo on request** uses experimental `camera.photo` (one still, then the camera turns off). Voice ("take a photo", "what do you see", "tira uma foto", "o que você vê") or holding the glasses button sends that still into the conversation. On-device SmolVLM2 "start video stream" still streams the camera; that is the only continuous-camera path.
-- **Jarvis stays listening in the background** when “Manter Jarvis no fundo” is on (the default). Interruptions, Bluetooth route changes, a media-server reset, and returning to the app reactivate the microphone. Nothing plays silent audio. Each reactivation is counted and shown on the Painel and in Voice settings.
+- **Jarvis stays listening in the background** when “Manter Jarvis no fundo” is on (the default). Interruptions, Bluetooth route changes, a media-server reset, and returning to the app reactivate the microphone. Nothing plays silent audio. Each reactivation is counted and shown in Voice settings and in Glasses settings.
 - **Remote notifications.** The app registers with APNs on launch and POSTs the device token to `/push/registrar` on the bridge. A foreground push does not show a banner; it fetches `/alerts` and the existing queue speaks it once. In the background it speaks only if the audio session is already active; otherwise the system banner remains. Tapping the banner opens the app and speaks the item. The APNs Auth Key stays on the bridge, not in this repo.
 - **Painel** tab (Portuguese) polls `GET /assistente/painel` on the bridge host every 15 seconds while it is visible. 404 shows “Painel desligado na ponte”; 401 shows a token error. Missing text decodes as empty and missing numbers as -1. Question buttons open `link` when it is set and do not POST.
-- **Diagnostics stay on Settings → Glasses.** Session, inputs, wake-word pulse, latency, and the git commit are in a section that is always shown. The Codemagic archive stamps the short git SHA into that line. The marketing version stays 2.15.0; the build number is 100 plus the Codemagic build number.
+- **Diagnostics stay on Settings → Glasses.** Session, inputs, wake-word pulse, latency, and the git commit are in a section that is always shown. The Codemagic archive stamps the short git SHA into that line. The marketing version is 2.16.0; the build number is 100 plus the Codemagic build number.
 - **Wake word stays up in the background.** The speech task is restarted about every 40 seconds, before Apple ends it, and also after an interruption, a route change, a media-server reset, or when audio buffers stop. The main screen shows the listener state, the last restart, the restart count, the last error code, and how long since the last audio buffer.
 - **Wake word in the foreground.** The glasses mic session no longer mixes with other audio unless the camera is streaming, and a Bluetooth route change rebuilds the recognizer when the input actually changes. On-device speech recognition is used when the phone supports it.
 - **Bridge replies stream.** Chat Completions from the OpenAI-compatible bridge is read as it arrives and the first finished sentence is spoken without waiting for the rest. The fallback end-of-speech timer is 2s. The main screen shows the seconds from the end of speech to the request, the first token, TTS, and the first sound.
