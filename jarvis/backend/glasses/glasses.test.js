@@ -16,7 +16,7 @@ import {
   sessionCreatedEvent,
 } from './protocol.js';
 import { formatMemory, MEMORY_CHAR_CAP, MEMORY_ITEM_CAP, selectMemory } from './memoria.js';
-import { composeInstructions, glassesTools } from './rules.js';
+import { afirmaDelegacao, composeInstructions, glassesTools, horaBahia } from './rules.js';
 import { createGlassesRealtimeSession, runCalendarTool } from './session.js';
 import { listen } from './server.js';
 
@@ -553,4 +553,89 @@ test('memoria: sensitive items are never injected and the cap holds', async () =
   } finally {
     bridge.server.close();
   }
+});
+
+test('panel: factory instruction enters only when the switch is on', () => {
+  const off = composeInstructions('resumo');
+  assert.doesNotMatch(off, /show_business_dashboard/);
+  assert.doesNotMatch(off, /quantos laudos/);
+  const on = composeInstructions('resumo', { painel: true });
+  assert.match(on, /show_business_dashboard/);
+  assert.match(on, /cards, laudos, fila, custo ou frentes/);
+  assert.match(on, /quantas tarefas estão na fila/);
+  const declared = glassesTools({ businessPanel: true, bridge: true })
+    .flatMap((item) => item.functionDeclarations || [])
+    .find((fn) => fn.name === 'show_business_dashboard');
+  assert.match(declared.description, /cards, laudos, fila, custo e frentes/);
+  assert.doesNotMatch(declared.description, /Settings → Businesses/);
+  assert.equal(
+    glassesTools({}).flatMap((item) => item.functionDeclarations || []).some((fn) => fn.name === 'show_business_dashboard'),
+    false,
+  );
+});
+
+test('delegation: a claim without delegar_tarefa is logged and corrected', async () => {
+  assert.equal(afirmaDelegacao('vou verificar com o técnico'), true);
+  assert.equal(afirmaDelegacao('deixei com o Grok'), true);
+  assert.equal(afirmaDelegacao('posso deixar com o técnico?'), false);
+  assert.equal(afirmaDelegacao('Não enviei isso. Ainda não chamei ninguém.'), false);
+  const prompt = composeInstructions('resumo');
+  assert.match(prompt, /DEPOIS de chamar delegar_tarefa/);
+
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  const bridge = await startBridge(() => ({ json: { id: 't1', status: 'aceita', resumo: '' } }));
+  try {
+    const { session, gemini, sent } = await openSession({
+      flags: { openaiRealtime: true, bridge: true },
+      bridge: createBridgeClient({ baseUrl: bridge.url, token: 't' }),
+    });
+    await session.start();
+    await gemini.box.callbacks.onmessage({
+      serverContent: { outputTranscription: { text: 'Deixei com o Grok.' }, turnComplete: true },
+    });
+    assert.match(warnings.join('\n'), /delegacao sem ferramenta/);
+    assert.match(sent.filter((e) => e.type === 'jarvis.falar').map((e) => e.texto).join(' '), /Não enviei isso/);
+    assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 0);
+
+    warnings.length = 0;
+    await gemini.box.callbacks.onmessage({
+      toolCall: { functionCalls: [{ id: 'c1', name: 'delegar_tarefa', args: { tarefa: 'ver a fila', destino: 'Grok' } }] },
+    });
+    await gemini.box.callbacks.onmessage({
+      serverContent: { outputTranscription: { text: 'Deixei com o Grok.' }, turnComplete: true },
+    });
+    assert.equal(warnings.length, 0);
+    assert.equal(bridge.requests.filter((r) => r.url === '/v1/delegar').length, 1);
+    await session.end();
+  } finally {
+    console.warn = original;
+    bridge.server.close();
+  }
+});
+
+test('patient audit may be delegated, and the data itself stays unspoken', () => {
+  const prompt = composeInstructions('resumo');
+  assert.match(prompt, /auditoria ou uma checagem sobre dado de paciente é permitido e deve ser delegado/);
+  assert.match(prompt, /proibido é falar, repetir ou expor o dado/);
+});
+
+test('a vague request asks before it picks someone', () => {
+  const prompt = composeInstructions('resumo');
+  assert.match(prompt, /alvo não estiver claro/);
+  assert.match(prompt, /pergunta curta antes de delegar/);
+  assert.match(prompt, /Não escolha sozinho o tecnico, o Grok ou a Muse/);
+});
+
+test('the clock is America/Bahia and a sha or number is read exactly', () => {
+  assert.equal(horaBahia(new Date('2026-06-15T15:00:00.000Z')), '12:00');
+  assert.equal(horaBahia(new Date('2026-12-17T02:45:00.000Z')), '23:45');
+  const prompt = composeInstructions('resumo', { agora: new Date('2026-06-15T15:00:00.000Z') });
+  assert.match(prompt, /America\/Bahia/);
+  assert.match(prompt, /Agora são 12:00 em America\/Bahia/);
+  assert.doesNotMatch(prompt, /Agora são 15:00/);
+  assert.match(prompt, /Nunca diga a hora em UTC/);
+  assert.match(prompt, /leia o valor exato/);
+  assert.match(prompt, /Não arredonde/);
 });

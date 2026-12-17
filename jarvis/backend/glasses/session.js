@@ -15,6 +15,7 @@ import {
   sessionUpdatedEvent,
 } from './protocol.js';
 import {
+  afirmaDelegacao,
   cardFromToolArgs,
   composeInstructions,
   glassesTools,
@@ -56,6 +57,7 @@ export function createGlassesRealtimeSession(options) {
     phoneTimeoutMs: options.phoneTimeoutMs ?? 20_000,
     resumo: '',
     memoriaTexto: '',
+    delegouDesdeFala: false,
     gemini: null,
     connects: 0,
     connecting: false,
@@ -100,6 +102,8 @@ export function createGlassesRealtimeSession(options) {
             memoria: state.memoriaTexto,
             memoriaLigada: flags.memoria,
             tecnico: flags.tecnico === true && flags.bridge === true,
+            painel: flags.businessPanel === true,
+            agora: new Date(now()),
           }),
           outputAudioTranscription: {},
           inputAudioTranscription: {},
@@ -140,15 +144,31 @@ export function createGlassesRealtimeSession(options) {
     if (decision.reconnect) state.schedule(() => { connectGemini(); }, decision.delayMs);
   }
 
+  const AVISO_SEM_DELEGAR = 'Não enviei isso. Ainda não chamei ninguém.';
+
+  function registrarDelegacaoFalsa(texto) {
+    console.warn(`[jarvis] delegacao sem ferramenta: ${texto}`);
+    note('jarvis', AVISO_SEM_DELEGAR);
+    emit({ type: 'jarvis.falar', texto: AVISO_SEM_DELEGAR });
+  }
+
   async function onGemini(message) {
+    const calls = message?.toolCall?.functionCalls || [];
+    if (calls.some((call) => call?.name === 'delegar_tarefa')) state.delegouDesdeFala = true;
     const { events, speech } = geminiToClientEvents(message, {
       user: state.userSpeech,
       jarvis: state.jarvisSpeech,
     });
     for (const event of events) emit(event);
     if (speech.user) note('usuario', speech.user);
-    if (speech.jarvis) note('jarvis', speech.jarvis);
-    for (const call of message?.toolCall?.functionCalls || []) {
+    if (speech.jarvis) {
+      note('jarvis', speech.jarvis);
+      if (afirmaDelegacao(speech.jarvis)) {
+        if (!state.delegouDesdeFala) registrarDelegacaoFalsa(speech.jarvis);
+        state.delegouDesdeFala = false;
+      }
+    }
+    for (const call of calls) {
       await handleTool(call);
     }
   }
